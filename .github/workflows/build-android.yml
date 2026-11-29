@@ -52,6 +52,17 @@ jobs:
           cache: true
           cache-key: flutter-v2-${{ env.FLUTTER_VERSION }}-${{ runner.os }}
 
+      # 项目里阿里云镜像排在第一位，海外 runner 访问会拿到 502 → 直接构建失败。
+      # 只在 runner 的工作副本里把镜像地址换成官方源，不动仓库文件。
+      - name: Use official Maven repos on CI
+        run: |
+          sed -i \
+            -e 's#https://maven.aliyun.com/repository/google#https://dl.google.com/dl/android/maven2#g' \
+            -e 's#https://maven.aliyun.com/repository/central#https://repo.maven.apache.org/maven2#g' \
+            -e 's#https://maven.aliyun.com/repository/gradle-plugin#https://plugins.gradle.org/m2#g' \
+            android/settings.gradle.kts android/build.gradle.kts
+          grep -rn "aliyun" android/*.kts || echo "aliyun mirrors removed"
+
       - name: Tune Gradle
         run: |
           mkdir -p ~/.gradle
