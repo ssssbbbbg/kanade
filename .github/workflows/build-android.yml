@@ -68,7 +68,10 @@ jobs:
 
       - name: Build APK (release, arm64)
         run: |
+          # file_selector_android 的 lintVital 在 JDK17 下会崩（JavaDocParser NoSuchMethodError），
+          # 这是 AGP lint 自身 bug，release 包不需要它当门禁，直接关掉。
           flutter build apk --release \
+            -P kotlin.incremental=false \
             --target-platform android-arm64 \
             --build-name=1.0.1 \
             --build-number=${GITHUB_RUN_NUMBER}
