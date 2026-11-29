@@ -36,11 +36,13 @@ jobs:
           ref: ${{ github.event.inputs.ref || 'main' }}
           submodules: recursive
 
-      - name: Setup Java 17
+      # JDK 21：AGP 9 的 lint 用到 List.removeLast()（JDK21 API），
+      # 在 17 上会抛 NoSuchMethodError 直接搞挂 lintVitalAnalyzeRelease
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
           cache: gradle
 
       # Flutter SDK 按版本号缓存，命中后省掉整段下载解压
