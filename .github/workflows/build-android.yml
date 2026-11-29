@@ -98,10 +98,6 @@ jobs:
           rustup target add aarch64-linux-android
           rustc -V
 
-      # Rust 编译缓存（跨机器复用，命中后 Rust 部分几乎是增量）
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.7
-
       - name: Cache Cargo registry
         uses: actions/cache@v4
         with:
@@ -127,9 +123,6 @@ jobs:
         run: flutter pub get
 
       - name: Build APK (release, arm64)
-        env:
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
         run: |
           # file_selector_android 的 lintVital 在 JDK17 下会崩（AGP lint 自身 bug），
           # release 包不需要它当门禁，直接关掉。
