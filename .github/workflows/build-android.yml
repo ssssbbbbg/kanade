@@ -7,49 +7,68 @@ on:
         description: "Branch or tag to build"
         required: false
         default: "main"
+      version:
+        description: "Version name"
+        required: false
+        default: "1.0.1"
 
 permissions:
   contents: read
 
+# 同一分支只保留最新一次构建，旧的自动取消
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   FLUTTER_VERSION: "3.47.9"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.ref || 'main' }}
           submodules: recursive
 
-      - uses: actions/setup-java@v4
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
 
-      - uses: subosito/flutter-action@v2
+      # Flutter SDK 按版本号缓存，命中后省掉整段下载解压
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+          cache-key: flutter-v2-${{ env.FLUTTER_VERSION }}-${{ runner.os }}
 
-      - name: Setup Rust + Android targets
+      - name: Tune Gradle
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-          rustc -V
+          mkdir -p ~/.gradle
+          {
+            echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+            echo "org.gradle.parallel=true"
+            echo "org.gradle.caching=true"
+            echo "org.gradle.daemon=false"
+          } >> ~/.gradle/gradle.properties
 
-      - name: Cache Cargo
+      - name: Cache pub packages
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: ${{ runner.os }}-cargo-android-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-android-
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -57,33 +76,70 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'pubspec.lock') }}
-          restore-keys: ${{ runner.os }}-gradle-
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'pubspec.lock') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android
+          rustc -V
+
+      # Rust 编译缓存（跨机器复用，命中后 Rust 部分几乎是增量）
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.7
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-reg-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-reg-${{ runner.os }}-
+
+      - name: Cache Rust target
+        uses: actions/cache@v4
+        with:
+          path: rust/target
+          key: cargo-target-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-target-${{ runner.os }}-
+
+      - name: Cargo fetch
+        run: cargo fetch --manifest-path rust/Cargo.toml
 
       - name: Flutter pub get
         run: flutter pub get
 
-      - name: Accept Android licenses
-        run: yes | flutter doctor --android-licenses || true
-
       - name: Build APK (release, arm64)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
         run: |
-          # file_selector_android 的 lintVital 在 JDK17 下会崩（JavaDocParser NoSuchMethodError），
-          # 这是 AGP lint 自身 bug，release 包不需要它当门禁，直接关掉。
+          # file_selector_android 的 lintVital 在 JDK17 下会崩（AGP lint 自身 bug），
+          # release 包不需要它当门禁，直接关掉。
           flutter build apk --release \
             -P kotlin.incremental=false \
             --target-platform android-arm64 \
-            --build-name=1.0.1 \
-            --build-number=${GITHUB_RUN_NUMBER}
+            --build-name=${{ github.event.inputs.version || '1.0.1' }} \
+            --build-number=${{ github.run_number }}
 
       - name: Collect artifacts
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/kanade-${GITHUB_SHA::7}-android-arm64-v8a.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk \
+             "dist/kanade-${GITHUB_SHA::7}-android-arm64-v8a.apk"
           ls -lh dist/
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
           name: kanade-android-apk
           path: dist/*.apk
           if-no-files-found: error
+          # APK 本身已是压缩包，再压一遍纯浪费 CPU 和时间
+          compression-level: 0
