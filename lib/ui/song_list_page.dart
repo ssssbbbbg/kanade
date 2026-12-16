@@ -1,17 +1,20 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../auth/auth_controller.dart';
 import '../data/data_ext.dart';
 import '../l10n/app_localizations.dart';
 import '../library/library_controller.dart';
 import '../player/player_controller.dart';
 import '../src/rust/api/music.dart' as api;
 import '../src/rust/api/types.dart';
+import 'comments_page.dart';
 import 'download_actions.dart';
 import 'keyed_route.dart';
 import 'glass.dart';
@@ -21,13 +24,18 @@ import 'smooth_scroll.dart';
 import 'song_actions.dart';
 import 'song_select_page.dart';
 import 'song_tile.dart';
+import 'user_page.dart';
 import 'widgets.dart';
 
 /// period 只有榜单有，用来显示“更新于 …”。owned 是自己的歌单时才有，可以删歌。
+/// favId 是别人的歌单时才有，可以收藏。
 typedef ListData = ({
   String title,
   String cover,
   String creator,
+  String creatorAvatar,
+  String creatorEuin,
+  String? favId,
   String period,
   String description,
   List<Song> songs,
@@ -67,31 +75,131 @@ class SongListPage extends StatelessWidget {
   /// 头部有「全部下载」，歌单（含我喜欢）才有。
   final bool downloadable;
 
-  static Route<void> playlist(String id, String title) => keyedPage(
-    '$_playlistKey$id',
-    (context) => SongListPage(
-      title: title,
-      searchable: true,
-      downloadable: true,
-      load: () async {
-        final mine = context.read<LibraryController>().ownPlaylist(id);
-        final d = await api.getPlaylistDetail(id: id);
-        final owned = await mine;
-        // “我喜欢”自带的封面是一张固定的红心图，铺满头部不好看，换成第一首歌的封面
-        final liked =
-            owned != null && isLikedPlaylist(owned) && d.songs.isNotEmpty;
-        return (
-          title: d.title,
-          cover: liked ? d.songs.first.coverUrl : d.coverUrl,
-          creator: d.creator,
-          period: '',
-          description: d.description,
-          songs: d.songs,
-          owned: owned,
+  /// Windows 首次进入歌单页前预热内容区的 Skia 绘制变体（头部渐变/模糊、音质描边标签、封面圆角淡入）。
+  static Future<void> warmUp() async {
+    final pixelRatio =
+        ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
+    // 256px 样本图缩绘到 48px 会触发 FilterQuality.medium 的 mipmap 采样路径，与歌单列表封面一致
+    const sampleExtent = 256;
+    final sampleRec = ui.PictureRecorder();
+    Canvas(sampleRec).drawRect(
+      Rect.fromLTWH(0, 0, sampleExtent.toDouble(), sampleExtent.toDouble()),
+      Paint()..color = const Color(0xFF404040),
+    );
+    final samplePic = sampleRec.endRecording();
+    final sampleImg = samplePic.toImageSync(sampleExtent, sampleExtent);
+    samplePic.dispose();
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(pixelRatio);
+    final badge = BoxDecoration(
+      border: Border.all(color: const Color(0x999A9A9A)),
+      borderRadius: BorderRadius.circular(4),
+    ).createBoxPainter();
+    final gradient = const BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: [0, 1],
+        colors: [Color(0x59000000), Colors.black],
+      ),
+    ).createBoxPainter();
+    try {
+      const src = Rect.fromLTWH(0, 0, 256, 256);
+      const heroRect = Rect.fromLTWH(0, 0, 128, 128);
+      canvas.save();
+      canvas.clipRect(heroRect);
+      canvas.saveLayer(
+        heroRect,
+        Paint()..imageFilter = ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+      );
+      canvas.drawImageRect(
+        sampleImg,
+        src,
+        heroRect,
+        Paint()
+          ..filterQuality = FilterQuality.medium
+          ..color = const Color(0x80FFFFFF),
+      );
+      canvas.restore();
+      canvas.restore();
+      gradient.paint(
+        canvas,
+        Offset.zero,
+        const ImageConfiguration(size: Size(128, 128)),
+      );
+      badge.paint(
+        canvas,
+        const Offset(8, 8),
+        const ImageConfiguration(size: Size(24, 14)),
+      );
+      // 列表封面（48px、圆角 8）淡入与静止态的 FilterQuality.medium + ClipRRect 路径
+      const tileRect = Rect.fromLTWH(8, 32, 48, 48);
+      for (final color in [const Color(0x80FFFFFF), const Color(0xFFFFFFFF)]) {
+        canvas.save();
+        canvas.clipRRect(
+          RRect.fromRectAndRadius(tileRect, const Radius.circular(8)),
         );
-      },
-    ),
-  );
+        canvas.drawImageRect(
+          sampleImg,
+          src,
+          tileRect,
+          Paint()
+            ..filterQuality = FilterQuality.medium
+            ..color = color,
+        );
+        canvas.restore();
+      }
+    } finally {
+      badge.dispose();
+      gradient.dispose();
+      sampleImg.dispose();
+    }
+    final picture = recorder.endRecording();
+    try {
+      final extent = (128 * pixelRatio).ceil();
+      final image = picture.toImageSync(extent, extent);
+      try {
+        await image.toByteData();
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  static Route<void> playlist(String id, String title, {bool rise = false}) =>
+      keyedPage(
+        '$_playlistKey$id',
+        rise: rise,
+        (context) => SongListPage(
+          title: title,
+          searchable: true,
+          downloadable: true,
+          load: () async {
+            final mine = context.read<LibraryController>().ownPlaylist(id);
+            final d = await api.getPlaylistDetail(id: id);
+            final owned = await mine;
+            final liked = owned != null && isLikedPlaylist(owned);
+            return (
+              title: d.title,
+              // “我喜欢”自带的封面是一张固定的红心图，铺满头部不好看，换成第一首歌的封面
+              cover: liked && d.songs.isNotEmpty
+                  ? d.songs.first.coverUrl
+                  : d.coverUrl,
+              creator: liked ? '' : d.creator,
+              creatorAvatar: liked ? '' : d.creatorAvatar,
+              creatorEuin: liked ? '' : d.creatorEuin,
+              favId: owned == null ? id : null,
+              period: '',
+              description: d.description,
+              songs: d.songs,
+              owned: owned,
+            );
+          },
+        ),
+      );
 
   /// 已经拿到的歌曲列表，比如推荐页某个区块的“查看全部”。
   static Route<void> songs(String title, List<Song> songs) => MaterialPageRoute(
@@ -101,6 +209,9 @@ class SongListPage extends StatelessWidget {
         title: title,
         cover: songs.isEmpty ? '' : songs.first.coverUrl,
         creator: '',
+        creatorAvatar: '',
+        creatorEuin: '',
+        favId: null,
         period: '',
         description: '',
         songs: songs,
@@ -118,6 +229,9 @@ class SongListPage extends StatelessWidget {
         title: title,
         cover: song.coverUrl,
         creator: '',
+        creatorAvatar: '',
+        creatorEuin: '',
+        favId: null,
         period: '',
         description: '',
         songs: await api.getSimilarSongs(songId: song.id),
@@ -137,6 +251,9 @@ class SongListPage extends StatelessWidget {
               title: d.title,
               cover: d.coverUrl,
               creator: '',
+              creatorAvatar: '',
+              creatorEuin: '',
+              favId: null,
               period: d.period,
               description: d.description,
               songs: d.songs,
@@ -198,10 +315,10 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
   /// 见过是红心的歌。红心列表还没拉到时全都不算喜欢，只有从喜欢变成不喜欢才拿掉。
   final _seenLiked = <int>{};
 
-  /// 正在收起的行，收完才从 [_songs] 里去掉。
-  final _leaving = Map<Song, CurvedAnimation>.identity();
+  /// 正在收起或展开的行；收起的收完才从 [_songs] 里去掉。
+  final _sizing = Map<Song, CurvedAnimation>.identity();
 
-  /// 收起时用的行高，开始收起前从定高列表里取。
+  /// 收起 / 展开时用的行高，开始前从定高列表里取。
   double? _extent;
 
   @override
@@ -221,11 +338,11 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
     _seenLiked.add(id);
     final existing = _songs.where((s) => s.id.toInt() == id).firstOrNull;
     if (existing == null) {
-      setState(() => _songs.insert(0, song));
+      _enter(song);
       return;
     }
     // 收起途中又点了喜欢：原地展开回来
-    if (_leaving.containsKey(existing)) _animate(existing, out: false);
+    if (_sizing.containsKey(existing)) _animate(existing, out: false);
   }
 
   void _onLikedChanged() {
@@ -244,28 +361,48 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
     if (gone.isNotEmpty) _leave(gone);
   }
 
-  /// 淡出并收起高度，下面的行跟着往上移，和下载页删歌一样。
-  void _leave(List<Song> songs) {
-    if (_leaving.isEmpty) {
+  /// 拿到定高列表的行高才能做收起 / 展开动画；列表还没排出来时返回 false。
+  bool _measure() {
+    if (_sizing.isEmpty) {
       final list = _listKey.currentContext?.findRenderObject();
       _extent = list is RenderSliverFixedExtentBoxAdaptor
           ? list.itemExtent
           : null;
     }
-    if (_extent == null) {
+    return _extent != null;
+  }
+
+  CurvedAnimation _sizeAnimation(double value) => CurvedAnimation(
+    parent: AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 280),
+      value: value,
+    ),
+    curve: Curves.easeInOutCubic,
+  );
+
+  /// 新加的红心从最前面展开淡入，下面的行跟着往下移。
+  void _enter(Song song) {
+    if (!_measure()) {
+      setState(() => _songs.insert(0, song));
+      return;
+    }
+    setState(() {
+      _songs.insert(0, song);
+      _sizing[song] = _sizeAnimation(0);
+      _animate(song, out: false);
+    });
+  }
+
+  /// 淡出并收起高度，下面的行跟着往上移，和下载页删歌一样。
+  void _leave(List<Song> songs) {
+    if (!_measure()) {
       setState(() => _songs.removeWhere(songs.contains));
       return;
     }
     setState(() {
       for (final s in songs) {
-        _leaving[s] ??= CurvedAnimation(
-          parent: AnimationController(
-            vsync: this,
-            duration: const Duration(milliseconds: 280),
-            value: 1,
-          ),
-          curve: Curves.easeInOutCubic,
-        );
+        _sizing[s] ??= _sizeAnimation(1);
         _animate(s, out: true);
       }
     });
@@ -273,13 +410,13 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
 
   /// 收起或展开回来；中途换方向时上一次的回调不会再触发。
   void _animate(Song s, {required bool out}) {
-    final a = _leaving[s]!;
+    final a = _sizing[s]!;
     final c = a.parent as AnimationController;
     (out ? c.reverse() : c.forward()).then((_) {
       if (!mounted) return;
       setState(() {
         if (out) _songs.remove(s);
-        _leaving.remove(s);
+        _sizing.remove(s);
       });
       a.dispose();
       c.dispose();
@@ -335,7 +472,7 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
   void dispose() {
     _library?.removeListener(_onLikedChanged);
     _likedSub?.cancel();
-    for (final a in _leaving.values) {
+    for (final a in _sizing.values) {
       a.dispose();
       (a.parent as AnimationController).dispose();
     }
@@ -401,6 +538,7 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
           rank: widget.ranked ? _songs.indexOf(song) + 1 : null,
           // “我喜欢”里不给删，取消喜欢就行
           onRemove: onEdit != null ? () => _remove(song) : null,
+          liked: _library != null,
         ),
       );
     }
@@ -455,6 +593,7 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
                   opacity: ReverseAnimation(_searchCurve),
                   child: _Actions(
                     songs: _songs,
+                    d: d,
                     description: d.description
                         .replaceAll(RegExp(r'<[^>]+>'), '')
                         .trim(),
@@ -492,9 +631,13 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        onPressed: () => context
-                            .read<PlayerController>()
-                            .playList(shown, 0, picked: false),
+                        onPressed: () =>
+                            context.read<PlayerController>().playList(
+                              shown,
+                              0,
+                              picked: false,
+                              liked: _library != null,
+                            ),
                         icon: const Icon(Icons.play_arrow_rounded, size: 18),
                         label: Text(l.playFiltered(shown.length)),
                       ),
@@ -510,7 +653,7 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
                 ),
               )
             // 每行一样高，定位按钮才能直接算出某一首的位置；样板行拿第一首排，空歌单不放
-            else if (shown.isNotEmpty && _leaving.isEmpty)
+            else if (shown.isNotEmpty && _sizing.isEmpty)
               SliverPrototypeExtentList.builder(
                 key: _listKey,
                 prototypeItem: SongTile(
@@ -521,18 +664,18 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
                 itemCount: shown.length,
                 itemBuilder: (context, i) => row(i),
               )
-            // 收起途中行高不一样，暂时换成变高列表，收完换回来
+            // 收起 / 展开途中行高不一样，暂时换成变高列表，完了换回来
             else if (shown.isNotEmpty)
               AnimatedBuilder(
-                animation: Listenable.merge(_leaving.values.toList()),
+                animation: Listenable.merge(_sizing.values.toList()),
                 builder: (context, _) => SliverVariedExtentList.builder(
                   key: _listKey,
                   itemCount: shown.length,
                   itemExtentBuilder: (i, _) => i < shown.length
-                      ? _extent! * (_leaving[shown[i]]?.value ?? 1)
+                      ? _extent! * (_sizing[shown[i]]?.value ?? 1)
                       : null,
                   itemBuilder: (context, i) {
-                    final a = _leaving[shown[i]];
+                    final a = _sizing[shown[i]];
                     if (a == null) return row(i);
                     return IgnorePointer(
                       child: SizeTransition(
@@ -556,7 +699,8 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
     final hours = secs ~/ 3600;
     final minutes = secs % 3600 ~/ 60;
     return [
-      d.creator,
+      // 能打开主页的作者单独放在按钮上方那一行
+      if (d.creatorEuin.isEmpty) d.creator,
       l.songCount(_songs.length),
       if (secs > 0)
         hours > 0
@@ -611,6 +755,8 @@ class _Hero extends SliverPersistentHeaderDelegate {
     final t = ((maxHeight - height) / (maxHeight - minHeight)).clamp(0.0, 1.0);
     final bar = searchBar;
     final desktop = Platform.isWindows;
+    // 有返回钮时收起后的标题和搜索框从它右边开始
+    final left = GlassBackScaffold.showsBack(context) ? 72.0 : 20.0;
     final info = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -637,7 +783,11 @@ class _Hero extends SliverPersistentHeaderDelegate {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (desktop) BlurredCover(d.cover) else Cover(d.cover, radius: 0),
+        // 底边常落在半个像素上，封面和渐变各盖一部分会漏出一条亮线；底边反正是纯背景色，封面不画到底
+        Positioned.fill(
+          bottom: 2,
+          child: desktop ? BlurredCover(d.cover) : Cover(d.cover, radius: 0),
+        ),
         // 底部压暗好放字；收起时整张盖住
         DecoratedBox(
           decoration: BoxDecoration(
@@ -688,7 +838,7 @@ class _Hero extends SliverPersistentHeaderDelegate {
           ),
         ),
         Positioned(
-          left: 72,
+          left: left,
           right: 20,
           top: top,
           height: minHeight - top,
@@ -712,7 +862,7 @@ class _Hero extends SliverPersistentHeaderDelegate {
         ),
         if (bar != null)
           Positioned(
-            left: 72,
+            left: left,
             right: 8,
             top: top,
             height: minHeight - top,
@@ -744,6 +894,7 @@ class _Hero extends SliverPersistentHeaderDelegate {
 class _Actions extends StatefulWidget {
   const _Actions({
     required this.songs,
+    required this.d,
     required this.description,
     this.onSearch,
     this.onEdit,
@@ -752,6 +903,7 @@ class _Actions extends StatefulWidget {
   });
 
   final List<Song> songs;
+  final ListData d;
   final String description;
   final VoidCallback? onSearch;
 
@@ -770,11 +922,35 @@ class _Actions extends StatefulWidget {
 class _ActionsState extends State<_Actions> {
   bool _expanded = false;
 
+  /// 是否已收藏；没登录、查询失败或还没查到时为 null，不显示收藏钮。
+  bool? _faved;
+
+  @override
+  void initState() {
+    super.initState();
+    final id = widget.d.favId;
+    if (id != null &&
+        int.tryParse(id) != null &&
+        context.read<AuthController>().loggedIn) {
+      context.read<LibraryController>().isPlaylistFaved(id).then((v) {
+        if (mounted) setState(() => _faved = v);
+      }, onError: (_) {});
+    }
+  }
+
+  Future<void> _toggleFav() async {
+    final value = !_faved!;
+    setState(() => _faved = value);
+    if (!await setPlaylistFaved(context, widget.d.favId!, value) && mounted) {
+      setState(() => _faved = !value);
+    }
+  }
+
   void _shuffle() {
     final songs = widget.songs;
     final p = context.read<PlayerController>();
     p.setMode(PlayMode.shuffle);
-    p.playList(songs, null);
+    p.playList(songs, null, liked: widget.liked);
   }
 
   @override
@@ -782,11 +958,44 @@ class _ActionsState extends State<_Actions> {
     final l = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
     final songs = widget.songs;
+    final d = widget.d;
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 4, 16, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (d.creatorEuin.isNotEmpty)
+            InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: () =>
+                  openPage(context, UserPage.route(d.creatorEuin, d.creator)),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Cover(d.creatorAvatar, size: 24, radius: 12),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        d.creator,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (widget.description.isNotEmpty)
             GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -824,6 +1033,30 @@ class _ActionsState extends State<_Actions> {
                   tooltip: l.more,
                   onPressed: widget.onEdit,
                   icon: const Icon(Icons.more_horiz_rounded),
+                ),
+              if (_faved case final faved?)
+                IconButton(
+                  tooltip: faved ? l.unfavPlaylist : l.favPlaylist,
+                  onPressed: _toggleFav,
+                  icon: Icon(
+                    faved
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                  ),
+                ),
+              if (playlistId(ModalRoute.of(context)) case final id?
+                  when !widget.liked && int.tryParse(id) != null)
+                IconButton(
+                  tooltip: l.comments,
+                  onPressed: () => Navigator.of(context).push(
+                    CommentsPage.playlist(
+                      int.parse(id),
+                      widget.d.title,
+                      widget.d.creator,
+                      widget.d.cover,
+                    ),
+                  ),
+                  icon: const Icon(Icons.comment_outlined),
                 ),
               IconButton(
                 tooltip: l.multiSelect,
@@ -863,6 +1096,7 @@ class _ActionsState extends State<_Actions> {
                         songs,
                         0,
                         picked: false,
+                        liked: widget.liked,
                       ),
                 icon: const Icon(Icons.play_arrow_rounded, size: 32),
               ),

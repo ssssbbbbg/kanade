@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:provider/provider.dart';
 
@@ -155,13 +156,19 @@ class _LocateCurrentSongState extends State<LocateCurrentSong>
     // 一帧要跳好几行，看着一顿一顿的，减速也看不出来
     final lead = pos.viewportDimension * 1.2;
     final distance = target - pos.pixels;
-    if (distance.abs() > lead) pos.jumpTo(target - lead * distance.sign);
+    if (distance.abs() > lead) {
+      pos.jumpTo(target - lead * distance.sign);
+      // 跳过去那一帧要建一整屏新行，等它画完再开始滑，不然第一步就蹿一大截
+      await SchedulerBinding.instance.endOfFrame;
+      if (!mounted || !widget.controller.hasClients) return;
+    }
     final ratio = (target - pos.pixels).abs() / lead;
-    // 一开始就冲出去，快到时慢慢刹住
+    // 开头那几帧常常慢（刚建完一屏新行、手机 GPU 还没提频），起步太猛第一步就蹿好几行，
+    // 所以起步缓一点，快到时慢慢刹住
     await pos.animateTo(
       target,
-      duration: Duration(milliseconds: (260 + 240 * ratio).round()),
-      curve: Curves.easeOutCubic,
+      duration: Duration(milliseconds: (300 + 250 * ratio).round()),
+      curve: const Cubic(0.4, 0.3, 0.2, 1),
     );
     if (!mounted || i != _index) return;
     final after = _sliver;
@@ -264,21 +271,22 @@ class LocateHighlight extends StatelessWidget {
     final scope = context.dependOnInheritedWidgetOfExactType<_Scope>();
     if (scope == null) return child;
     final color = Theme.of(context).colorScheme.primary;
+    // 闪不闪层级都一样：换了层级这一行会重建，开着的歌曲菜单拿的旧 context 就失效了
     return ValueListenableBuilder<int?>(
       valueListenable: scope.flashIndex,
       child: child,
-      builder: (context, flashing, child) => flashing != index
-          ? child!
-          : AnimatedBuilder(
-              animation: scope.flash,
-              child: child,
-              builder: (context, child) => DecoratedBox(
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.2 * scope.flash.value),
-                ),
-                child: child,
-              ),
-            ),
+      builder: (context, flashing, child) => AnimatedBuilder(
+        animation: flashing == index ? scope.flash : kAlwaysDismissedAnimation,
+        child: child,
+        builder: (context, child) => DecoratedBox(
+          decoration: BoxDecoration(
+            color: flashing == index
+                ? color.withValues(alpha: 0.2 * scope.flash.value)
+                : null,
+          ),
+          child: child,
+        ),
+      ),
     );
   }
 }

@@ -7,6 +7,7 @@ import '../src/rust/api/music.dart' as api;
 import '../src/rust/api/types.dart';
 import 'glass.dart';
 import 'keyed_route.dart';
+import 'playlist_actions.dart';
 import 'singer_page.dart';
 import 'sliding_segments.dart';
 import 'smooth_scroll.dart';
@@ -67,9 +68,14 @@ class _RecentPageState extends State<RecentPage> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 左边让出浮着的玻璃返回钮
+          // 有返回钮时左边让出它的位置
           Padding(
-            padding: EdgeInsets.fromLTRB(76, top + 8, 16, 0),
+            padding: EdgeInsets.fromLTRB(
+              GlassBackScaffold.showsBack(context) ? 76 : 16,
+              top + 8,
+              16,
+              0,
+            ),
             child: SizedBox(height: 44, child: _searchField(l)),
           ),
           Padding(
@@ -288,24 +294,28 @@ class _RecentPageState extends State<RecentPage> {
         _Kind.song => throw StateError('songs use _songsView'),
       };
 
-  Widget _playlistTile(AppLocalizations l, PlaylistBrief p) => ListTile(
-    leading: Cover(p.coverUrl, size: 52, radius: 12),
-    title: Text(
-      p.title,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-    ),
-    subtitle: Text(
-      [
-        l.songCount(p.songCount),
-        if (p.creator.isNotEmpty) p.creator,
-      ].join(' · '),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    ),
-    onTap: () => openPage(context, SongListPage.playlist(p.id, p.title)),
-  );
+  Widget _playlistTile(AppLocalizations l, PlaylistBrief p) =>
+      PlaylistMenuRegion(
+        id: p.id,
+        child: ListTile(
+          leading: Cover(p.coverUrl, size: 52, radius: 12),
+          title: Text(
+            p.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          ),
+          subtitle: Text(
+            [
+              l.songCount(p.songCount),
+              if (p.creator.isNotEmpty) p.creator,
+            ].join(' · '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onTap: () => openPage(context, SongListPage.playlist(p.id, p.title)),
+        ),
+      );
 
   Widget _bookTile(RecentBook b) {
     final episode = b.episode;

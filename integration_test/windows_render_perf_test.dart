@@ -5,12 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:kanade/ui/desktop_shell.dart';
+import 'package:kanade/ui/desktop_player_bar.dart';
 import 'package:kanade/ui/discover_page.dart';
 import 'package:kanade/ui/mini_player.dart';
 import 'package:kanade/ui/player_route.dart';
 import 'package:kanade/ui/player_page.dart';
 import 'package:kanade/ui/song_list_page.dart';
+import 'package:kanade/ui/title_bar.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'harness.dart';
@@ -41,9 +42,9 @@ void main() {
       isTrue,
       reason: 'a stopped player does not exercise the animated background',
     );
-    final originalSize = await windowManager.getSize();
-    final originalFullscreen = await windowManager.isFullScreen();
-    final originalMaximized = await windowManager.isMaximized();
+    final originalSize = appWindow.size.toSize();
+    final originalFullscreen = appWindow.isFullScreen;
+    final originalMaximized = appWindow.isMaximized;
     final report = <String, Object?>{};
     Future<void> wait(int ms) =>
         tester.runAsync(() => Future<void>.delayed(Duration(milliseconds: ms)));
@@ -54,14 +55,14 @@ void main() {
       );
       for (final mode in modes.split(',')) {
         await tester.runAsync(() async {
-          await windowManager.setFullScreen(false);
-          await windowManager.unmaximize();
+          appWindow.isFullScreen = false;
+          appWindow.unmaximize();
           if (mode == 'maximized') {
-            await windowManager.maximize();
+            appWindow.maximize();
           } else if (mode == 'fullscreen') {
-            await windowManager.setFullScreen(true);
+            appWindow.isFullScreen = true;
           } else {
-            await windowManager.setSize(
+            await setWindowSize(
               mode == 'narrow' ? const Size(430, 900) : const Size(1280, 720),
             );
           }
@@ -78,13 +79,7 @@ void main() {
               await tester.tapAt(DesktopPlayerBar.anchor.coverRect!.center);
               await Future<void>.delayed(const Duration(seconds: 10));
               expect(find.byType(PlayerPage), findsOneWidget);
-              final page = tester.element(find.byType(PlayerPage));
-              await tester.tapAt(
-                Offset(
-                  MediaQuery.sizeOf(page).width / 2,
-                  MediaQuery.paddingOf(page).top + 12,
-                ),
-              );
+              rootNav.pop();
               await Future<void>.delayed(const Duration(milliseconds: 1500));
               expect(find.byType(PlayerPage), findsNothing);
             }),
@@ -109,6 +104,9 @@ void main() {
                   title: title,
                   cover: '',
                   creator: '',
+                  creatorAvatar: '',
+                  creatorEuin: '',
+                  favId: null,
                   period: '',
                   description: '',
                   songs: songs,
@@ -177,10 +175,10 @@ void main() {
       }
     } finally {
       await tester.runAsync(() async {
-        await windowManager.setFullScreen(originalFullscreen);
+        appWindow.isFullScreen = originalFullscreen;
         if (!originalFullscreen) {
-          await windowManager.setSize(originalSize);
-          if (originalMaximized) await windowManager.maximize();
+          await setWindowSize(originalSize);
+          if (originalMaximized) appWindow.maximize();
         }
       });
     }

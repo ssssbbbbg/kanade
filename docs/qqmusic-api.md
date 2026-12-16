@@ -390,7 +390,7 @@ GET https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=<mid>&form
 
 | 功能 | 接口 | 参数 | 返回 |
 | --- | --- | --- | --- |
-| 歌单详情 `playlist_detail` | `music.srfDissInfo.aiDissInfo.uniform_get_Dissinfo`，通用 | `disstid=<歌单 ID 数字>`、`enc_host_uin=""`、`tag=1`、`userinfo=1`、`song_begin=0`、`song_num=1000`、`onlysonglist=0`、`orderlist=1` | `dirinfo`（`title/picurl/desc/creator.nick`）、`songlist[]` |
+| 歌单详情 `playlist_detail` | `music.srfDissInfo.aiDissInfo.uniform_get_Dissinfo`，通用 | `disstid=<歌单 ID 数字>`、`enc_host_uin=""`、`tag=1`、`userinfo=1`、`song_begin=0`、`song_num=1000`、`onlysonglist=0`、`orderlist=1` | `dirinfo`（`title/picurl/desc`，作者 `creator.nick/headurl/encrypt_uin`，`encrypt_uin` 打开用户主页）、`songlist[]` |
 | 自建歌单（含“我喜欢”） | GET `https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss` | `hostuin=<musicid>`、`sin=0`、`size=200`、`format=json` | `data.disslist[]`：`dirid/tid/diss_name/diss_cover/song_cnt/listen_num` |
 | 收藏的歌单 | GET `https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg` | `ct=20`、`cid=205360956`、`userid=<musicid>`、`reqtype=3`、`sin=0`、`ein=200`、`format=json` | `data.cdlist[]`：`dissid/dissname/logo/songnum/listennum/nickname` |
 
@@ -427,7 +427,18 @@ GET https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=<mid>&form
 
 “我喜欢”不能改名或删除，代码里直接拒绝。删除要带当前名称，名称取自 `my_playlists`，可能来自 600 秒的缓存。
 
-所有歌单写入都要求业务 `data.retCode` 明确为数字 `0`，缺了也算失败；只发一次，不重发。成功后清掉该歌单详情和 `my_playlists` 的缓存（新建只清后者）。收藏或取消收藏别人的整个歌单还没实现。
+所有歌单写入都要求业务 `data.retCode` 明确为数字 `0`，缺了也算失败；只发一次，不重发。成功后清掉该歌单详情和 `my_playlists` 的缓存（新建只清后者）。
+
+### 收藏别人的歌单
+
+PC 私有，参数里的歌单编号都是 `tid`（数字）：
+
+| 操作 | 接口 | 参数 | 返回 |
+| --- | --- | --- | --- |
+| 是否已收藏 `is_playlist_faved` | `music.musicasset.PlaylistFavRead.IsPlaylistFan` | `v_tid=[<tid>]` | `m_fan.<tid>` 为布尔值，缺了算失败 |
+| 收藏 / 取消收藏 `set_playlist_faved` | `music.musicasset.PlaylistFavWrite.FavPlaylist` / `CancelFavPlaylist` | `uin=<当前账号 uin>`、`v_playlistId=[<tid>]` | `result=0` 且 `v_failedPlaylistId` 为空才算成功 |
+
+收藏列表来自 `user_playlists`（不缓存），所以写入后不用清缓存。
 
 ## 最近播放
 
@@ -526,7 +537,7 @@ VID 是字符串：搜索结果的 `vid`、歌曲的 `mv.vid`（`mv.id=0` 时也
 
 实现：[detail.rs](../rust/src/qq/detail.rs) `comment_feed`、`reply_feed`。模块 `music.globalComment.CommentRead`，通用 + 内嵌页公参，参数照抄 Android 客户端。只读，不能发表、删除或点赞。本地不检查登录。
 
-`BizType=1` 是歌曲，`2` 是专辑；`BizId` 是对应数字 ID 的字符串。每页 15 条。
+`BizType=1` 是歌曲，`2` 是专辑，`3` 是歌单（`BizId` 用歌单 tid）；`BizId` 是对应数字 ID 的字符串。每页 15 条。
 
 所有评论列表共用的参数：`BizType`、`BizId`、`PageSize=15`、`LastCommentSeqNo`、`PicEnable=1`、`LastTotal`、`LastTotalVer`（第一页 `"0"`，之后是上一页的 `TotalVer`）、`LastRspVer`（第一页的 `RspVer`，后续页的响应里它是空的）、`CmListUIVer=1`、`AudioEnable=1`。
 
@@ -633,7 +644,7 @@ Content-Type: application/x-www-form-urlencoded
 
 登录结果统一从响应里取 `musicid`、`musickey`（兼容 `qm_keyst`），另存续期用的 `refresh_key`、`refresh_token`、`access_token`、`openid`、`expired_at`。到期时间是 `musickeyCreateTime + keyExpiresIn`（`keyExpiresIn` 通常是 259200，即 3 天）；没有 `musickeyCreateTime` 就从现在算，没有 `keyExpiresIn` 记为 0（不知道）。
 
-会话加密后存在数据库 kv 表的 `session` 里（[secret.rs](../rust/src/qq/secret.rs)），旧版本的明文会话在启动时自动转成加密格式。Android 上每次都从数据库读会话，界面进程和播放进程看到的是同一份。
+会话加密后存在数据库 kv 表的 `session` 里（[secret.rs](../rust/src/qq/secret.rs)），旧版本的明文会话在启动时自动转成加密格式。
 
 ### QQ 扫码
 
@@ -694,7 +705,7 @@ QQ 和微信扫码在换 musickey 前会先清掉旧会话；App 授权只在换
 
 流程：
 
-1. 任何 Dart 入口拿到 `1000` 时，`api_error()` 调 `suspect_session()`，在后台复核。只有注册了 `watch_session_end` 的界面进程会复核，Android 播放进程不会。
+1. 任何 Dart 入口拿到 `1000` 时，`api_error()` 调 `suspect_session()`，在后台复核。没注册 `watch_session_end` 时（测试里）不复核。
 2. 复核用 PC 私有的 `GetPlayRecentlyInfo`（`requestCnt=1`、`type=2`）。快到期（不到 1 天）或不知道到期时间且能续期的，先续期再复核；没提前续期而复核被拒时也续一次再复核。
 3. 仍是 `1000` 且期间没换账号：清掉会话和接口缓存，推送原因：已过到期时间为 `Expired`，到期前被拒为 `Revoked`，不知道到期时间为 `Unknown`。
 
@@ -800,6 +811,7 @@ HTTP 200 不代表成功。各通道的检查力度不同：
 | 电台、刷歌 | `get_guess_you_like()` / `get_radio_songs(id)` / `get_radar_songs(seed, page)` | `Vec<Song>` |
 | 歌单读取 | `get_playlist_detail(id)` / `get_user_playlists()` / `get_my_playlists()` / `get_liked_song_ids()` | `PlaylistDetail` / `Vec<PlaylistBrief>` / `Vec<MyPlaylist>` / `Vec<i64>` |
 | 歌单写入 | `set_song_liked(song_id, liked)` / `add_song_to_playlist(dir_id, song_id)` / `remove_song_from_playlist(dir_id, song_id)` / `create_playlist(name)` / `rename_playlist(dir_id, name)` / `delete_playlist(dir_id)` | 新建返回 `MyPlaylist`，其余为空 |
+| 收藏歌单 | `is_playlist_faved(id)` / `set_playlist_faved(id, faved)` | `bool` / 空 |
 | 最近播放 | `get_recent_plays()` / `get_recent_collections()` / `report_play(song_id)` | `Vec<Song>` / `RecentCollections` / 空 |
 | 歌手 | `get_singer_detail(mid)` / `get_singer_songs(mid, begin, num)` / `get_singer_albums(mid, begin, num)` / `get_singer_social(mid)` / `get_singer_video_tags(mid)` / `get_singer_videos(mid, name, tag, order, begin, num)` | `SingerDetail` / `Vec<Song>` / `Vec<AlbumBrief>` / `SingerSocial` / `Vec<VideoTag>` / `SingerVideoPage` |
 | 专辑 | `get_album_detail(mid)` | `AlbumDetail` |

@@ -1,4 +1,4 @@
-// 看 32 位浮点输出开关实际交给系统的格式，用的 mpv 命令和 _LocalPlayerController 一样。
+// 看 32 位浮点输出开关实际交给系统的格式，用的 mpv 命令和 PlayerController 一样。
 // Windows 共享模式本来就是 float，只能在手机上跑：
 // flutter test integration_test/float_output_test.dart -d cde2d04 --no-uninstall
 // 有 android/key.properties 时覆盖安装、保留数据；不加 --no-uninstall 跑完会把 App 卸掉。
@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:kanade/auth/auth_controller.dart';
 import 'package:kanade/player/player_controller.dart';
+import 'package:kanade/settings/audio_settings.dart';
 import 'package:kanade/src/rust/api/music.dart' as api;
 import 'package:kanade/src/rust/api/types.dart';
 import 'package:media_kit/media_kit.dart';
@@ -146,10 +147,14 @@ void main() {
     });
     Future<(PlayerController, NativePlayer)> launch() async {
       final engine = Player();
-      final player = PlayerController(auth, player: engine);
+      final player = PlayerController(
+        auth,
+        audio: AudioSettings(),
+        player: engine,
+      );
       live.add(player);
       player.setDefaultQuality(Quality.lossless);
-      await player.setVolume(0);
+      player.audio.setVolume(0);
       await player.playList(songs, 0);
       await _playing(player);
       return (player, engine.platform as NativePlayer);
@@ -178,13 +183,13 @@ void main() {
     }
 
     var (player, native) = await launch();
-    player.setFloatOutput(false);
+    player.audio.setFloatOutput(false);
     await _settle();
     expect(await filtered(native), isFalse);
     await check('关', player, native, float: false);
 
     // 正在放时打开：滤镜当场加上，但先不重建，这首照旧
-    player.setFloatOutput(true);
+    player.audio.setFloatOutput(true);
     await _settle();
     expect(await filtered(native), isTrue);
     await check('放着打开', player, native, float: false);
@@ -198,7 +203,7 @@ void main() {
     // 暂停时关掉、再打开：当场重建
     for (final on in [false, true]) {
       await player.pause();
-      player.setFloatOutput(on);
+      player.audio.setFloatOutput(on);
       await _settle();
       expect(await filtered(native), on);
       await player.play();
@@ -210,7 +215,7 @@ void main() {
     live.remove(player);
     player.dispose();
     (player, native) = await launch();
-    expect(player.floatOutput, isTrue);
+    expect(player.audio.floatOutput, isTrue);
     await check('重启后', player, native, float: true);
   });
 

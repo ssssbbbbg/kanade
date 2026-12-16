@@ -1,4 +1,4 @@
-// 均衡器用的 mpv 命令和 _LocalPlayerController 一样：加上滤镜开歌、放着时同标签换掉、再去掉，
+// 均衡器用的 mpv 命令和 PlayerController 一样：加上滤镜开歌、放着时同标签换掉、再去掉，
 // 都不报错、不打断播放。s16 的歌（无损多是）要经过格式转换，正弦波就是 s16。
 // flutter test integration_test/equalizer_test.dart -d windows
 // 也可以传真实歌曲，用分号隔开：--dart-define=EQ_FILES=a.flac;b.mp3
@@ -8,13 +8,13 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:kanade/player/player_controller.dart';
+import 'package:kanade/settings/audio_settings.dart';
 import 'package:media_kit/media_kit.dart';
 
 const _files = String.fromEnvironment('EQ_FILES');
 
 String _graph(List<double> gains) =>
-    '@kanadeeq:lavfi=[${[for (var i = 0; i < gains.length; i++) 'equalizer=f=${PlayerController.eqFrequencies[i]}:t=o:w=1'
+    '@kanadeeq:lavfi=[${[for (var i = 0; i < gains.length; i++) 'equalizer=f=${AudioSettings.eqFrequencies[i]}:t=o:w=1'
           ':g=${gains[i].toStringAsFixed(1)}:r=f32'].join(',')}]';
 
 File _sineWav(Directory dir) {
@@ -75,10 +75,7 @@ void main() {
       });
       final native = player.platform as NativePlayer;
       await player.setVolume(0);
-      final bands = List<double>.filled(
-        PlayerController.eqFrequencies.length,
-        0,
-      );
+      final bands = List<double>.filled(AudioSettings.eqFrequencies.length, 0);
       Future<String> af() => native.getProperty('af');
       Future<void> playing() async {
         final before = player.state.position;

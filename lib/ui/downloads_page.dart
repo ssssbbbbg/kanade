@@ -24,7 +24,14 @@ class DownloadsPage extends StatefulWidget {
 }
 
 class _DownloadsPageState extends State<DownloadsPage> {
+  final _pages = PageController();
   int _tab = 0;
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -48,9 +55,14 @@ class _DownloadsPageState extends State<DownloadsPage> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 左边让出浮着的玻璃返回钮
+          // 有返回钮时左边让出它的位置
           Padding(
-            padding: EdgeInsets.fromLTRB(76, top + 8, 8, 0),
+            padding: EdgeInsets.fromLTRB(
+              GlassBackScaffold.showsBack(context) ? 76 : 16,
+              top + 8,
+              8,
+              0,
+            ),
             child: SizedBox(
               height: 44,
               child: Row(
@@ -88,13 +100,22 @@ class _DownloadsPageState extends State<DownloadsPage> {
                 '${l.downloaded} ${done.length}',
               ],
               selected: _tab,
-              onSelect: (i) => setState(() => _tab = i),
+              onSelect: (i) => _pages.animateToPage(
+                i,
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeOutCubic,
+              ),
             ),
           ),
           Expanded(
-            child: _tab == 0
-                ? _active(l, downloads, active)
-                : _done(l, context, done),
+            child: PageView(
+              controller: _pages,
+              onPageChanged: (i) => setState(() => _tab = i),
+              children: [
+                _active(l, downloads, active),
+                _done(l, context, done),
+              ],
+            ),
           ),
         ],
       ),

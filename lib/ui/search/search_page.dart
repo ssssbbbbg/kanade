@@ -12,6 +12,7 @@ import '../album_page.dart';
 import '../kanade_dialog.dart';
 import '../keyed_route.dart';
 import '../mv_page.dart';
+import '../playlist_actions.dart';
 import '../recognize_sheet.dart';
 import '../video_tile.dart';
 import '../singer_page.dart';
@@ -21,6 +22,7 @@ import '../song_list_page.dart';
 import '../toast.dart';
 import '../user_page.dart';
 import '../song_tile.dart';
+import '../state_illustration.dart';
 import '../widgets.dart';
 
 part 'search_hot.dart';
@@ -223,12 +225,20 @@ class _SearchPageState extends State<SearchPage> {
     } catch (e) {
       if (mounted) setState(() => r.error = e);
     } finally {
-      if (mounted) setState(() => r.loading = false);
+      if (mounted) {
+        setState(() {
+          r.loading = false;
+          r.retrying = false;
+        });
+      }
     }
   }
 
   void _retry() {
-    setState(() => _current.error = null);
+    setState(() {
+      _current.error = null;
+      _current.retrying = true;
+    });
     _loadMore();
   }
 

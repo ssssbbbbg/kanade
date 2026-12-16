@@ -1,36 +1,5 @@
 part of 'settings_page.dart';
 
-Future<bool> _confirm(
-  BuildContext context,
-  String text,
-  String action, {
-  required IconData icon,
-  bool danger = false,
-}) async {
-  final l = AppLocalizations.of(context);
-  final ok = await showKanadeDialog<bool>(
-    context,
-    builder: (context) => KanadeDialog(
-      icon: icon,
-      danger: danger,
-      title: text,
-      actions: [
-        KanadeDialogAction(
-          label: action,
-          primary: true,
-          danger: danger,
-          onPressed: () => Navigator.of(context).pop(true),
-        ),
-        KanadeDialogAction(
-          label: l.cancel,
-          onPressed: () => Navigator.of(context).pop(false),
-        ),
-      ],
-    ),
-  );
-  return ok ?? false;
-}
-
 String _colorName(AppLocalizations l, int color) =>
     switch (lyricsColors.indexOf(color)) {
       0 => l.colorLime,
@@ -66,6 +35,77 @@ class _ColorValue extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         _Value(name),
+      ],
+    );
+  }
+}
+
+/// 设置项的值，点开是上游的玻璃菜单，当前值打勾。
+class _Menu<T> extends StatefulWidget {
+  const _Menu({
+    super.key,
+    required this.title,
+    required this.values,
+    required this.selected,
+    required this.label,
+    required this.onSelected,
+    required this.child,
+  });
+
+  final String title;
+  final List<T> values;
+  final T selected;
+  final String Function(T) label;
+  final ValueChanged<T> onSelected;
+  final Widget child;
+
+  @override
+  State<_Menu<T>> createState() => _MenuState<T>();
+}
+
+class _MenuState<T> extends State<_Menu<T>> {
+  final _controller = GlassMenuController();
+
+  /// 整行都能点时，从行的 onTap 调这里。
+  void open() => _controller.open();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final primary = scheme.primary;
+    // Windows 上的玻璃不模糊背后，选项会和下面的字叠在一起，垫一层底色
+    final premium = KanadeGlass.navigationQuality == GlassQuality.premium;
+    return GlassMenu(
+      controller: _controller,
+      settings: premium
+          ? null
+          : KanadeGlass.surfaceSettings(context).copyWith(
+              glassColor: scheme.surfaceContainerHigh.withValues(alpha: 0.85),
+              // 设置页用 liveBackdrop，Windows 上菜单直接模糊背后；10 和原来共享纹理的模糊一样
+              blur: Platform.isWindows ? 10 : null,
+            ),
+      trigger: widget.child,
+      menuSemanticLabel: widget.title,
+      menuWidth: 220,
+      autoAdjustToScreen: true,
+      useRootOverlay: true,
+      quality: KanadeGlass.navigationQuality,
+      morphSpeed: MorphSpeed.slow,
+      // 最多露出 7 行半（上下内边距 12，行高 44、行距 2），多的滑动，半行提示还能往下滑。
+      maxStackHeight:
+          24 + 7.5 * (MediaQuery.textScalerOf(context).scale(44) + 2),
+      items: [
+        for (final v in widget.values)
+          GlassMenuItem(
+            title: widget.label(v),
+            trailing: v == widget.selected
+                ? Icon(Icons.check_rounded, size: 18, color: primary)
+                : null,
+            semanticsChecked: v == widget.selected,
+            onTap: () {
+              if (v != widget.selected) widget.onSelected(v);
+            },
+          ),
       ],
     );
   }
@@ -229,7 +269,7 @@ class _Item extends StatelessWidget {
   final String title;
   final String? hint;
 
-  /// 自己带箭头，有它时不再加箭头。
+  /// 自己带箭头；有它或 [trailing] 时不再加箭头。
   final Widget? value;
   final VoidCallback? onTap;
   final Widget? trailing;
@@ -255,7 +295,7 @@ class _Item extends StatelessWidget {
               if (value != null) ...[
                 const SizedBox(width: 12),
                 value,
-              ] else if (onTap != null)
+              ] else if (onTap != null && trailing == null)
                 Icon(Icons.chevron_right, size: 20, color: muted),
               if (trailing != null) ...[const SizedBox(width: 12), trailing],
             ],

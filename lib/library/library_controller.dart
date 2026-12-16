@@ -32,9 +32,10 @@ class LibraryController extends ChangeNotifier {
     return added;
   }
 
-  void updateLiked(Song song, bool liked) {
-    final changed = liked ? _like(song) : _liked.remove(song.id.toInt());
-    if (changed) notifyListeners();
+  void _setLiked(Song s, bool liked) {
+    // 提交途中被 dispose 了
+    if (_songLiked.isClosed) return;
+    liked ? _like(s) : _liked.remove(s.id.toInt());
   }
 
   int get likedCount => _liked.length;
@@ -44,7 +45,11 @@ class LibraryController extends ChangeNotifier {
 
   bool isPending(Song s) => _pending.contains(s.id.toInt());
 
+  /// 登录状态每变一次加一，之前发出的红心请求回来时不再算数。
+  int _authGeneration = 0;
+
   void _onAuthChanged() {
+    _authGeneration++;
     _liked = {};
     _loadingPlaylists = null;
     notifyListeners();
@@ -52,8 +57,10 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<void> refreshLiked() async {
+    final generation = _authGeneration;
     try {
       final ids = await api.getLikedSongIds();
+      if (generation != _authGeneration) return;
       _liked = ids.map((e) => e.toInt()).toSet();
       notifyListeners();
     } catch (_) {
@@ -70,7 +77,7 @@ class LibraryController extends ChangeNotifier {
     notifyListeners();
     try {
       await api.setSongLiked(songId: s.id, liked: liked);
-      liked ? _like(s) : _liked.remove(id);
+      _setLiked(s, liked);
       return liked;
     } finally {
       _pending.remove(id);
@@ -111,13 +118,13 @@ class LibraryController extends ChangeNotifier {
 
   Future<void> addToPlaylist(MyPlaylist p, Song s) async {
     await api.addSongToPlaylist(dirId: p.dirId, songId: s.id);
-    if (isLikedPlaylist(p)) _like(s);
+    if (isLikedPlaylist(p)) _setLiked(s, true);
     _playlistsChanged();
   }
 
   Future<void> removeFromPlaylist(MyPlaylist p, Song s) async {
     await api.removeSongFromPlaylist(dirId: p.dirId, songId: s.id);
-    if (isLikedPlaylist(p)) _liked.remove(s.id.toInt());
+    if (isLikedPlaylist(p)) _setLiked(s, false);
     _playlistsChanged();
   }
 
@@ -128,6 +135,15 @@ class LibraryController extends ChangeNotifier {
 
   Future<void> deletePlaylist(MyPlaylist p) async {
     await api.deletePlaylist(dirId: p.dirId);
+    _playlistsChanged();
+  }
+
+  Future<bool> isPlaylistFaved(String id) =>
+      api.isPlaylistFaved(id: int.parse(id));
+
+  /// 收藏 / 取消收藏别人的歌单，侧栏和“我的”里的收藏列表随之重新加载。
+  Future<void> setPlaylistFaved(String id, bool faved) async {
+    await api.setPlaylistFaved(id: int.parse(id), faved: faved);
     _playlistsChanged();
   }
 

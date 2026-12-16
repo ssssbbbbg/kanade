@@ -14,6 +14,7 @@
   "themeToDark": "切换到深色",
   "themeToLight": "切换到浅色",
   "retry": "重试",
+  "retrying": "正在重试…",
   "loading": "加载中",
   "cancel": "取消",
   "loadFailed": "加载失败：{error}",
@@ -30,6 +31,8 @@
   "discoverToplists": "排行榜",
   "radioGuessYouLike": "猜你喜欢",
   "radioRadar": "刷歌模式",
+  "radioGuessYouLikeHint": "按你的口味一直放",
+  "radioRadarHint": "一首接一首",
   "radioFailed": "电台没取到歌：{error}",
   "@radioFailed": {
     "placeholders": {
@@ -171,6 +174,7 @@
   "reasonVerifyFailed": "音质验证失败，请稍后重试",
   "reasonFileUnavailable": "音频文件暂不可用",
   "logout": "退出登录",
+  "myProfile": "个人主页",
   "notLoggedIn": "未登录",
   "loginMethods": "选择登录方式",
   "loginQqHint": "用手机 QQ 扫一扫",
@@ -452,6 +456,9 @@
   "normalizeVolumeHint": "按 QQ 音乐给的响度把每首歌调到差不多响",
   "smartShuffle": "智能随机",
   "smartShuffleHint": "随机播放时按你的收听习惯挑歌",
+  "recommendInLiked": "推荐插播",
+  "recommendInLikedHint": "播放我喜欢时，不时插入一两首你可能喜欢的歌",
+  "recommendedSong": "推荐",
   "floatOutput": "32 位浮点输出",
   "floatOutputHint": "以 32 位浮点格式交给系统，多数歌听不出差别",
   "equalizer": "均衡器",
@@ -492,6 +499,17 @@
   "likedSongs": "我喜欢",
   "recentPlays": "最近播放",
   "myPlaylists": "我的歌单",
+  "mineStats": "{playlists} 个歌单 · 喜欢 {liked} 首",
+  "@mineStats": {
+    "placeholders": {
+      "playlists": {
+        "type": "int"
+      },
+      "liked": {
+        "type": "int"
+      }
+    }
+  },
   "playlistsCreated": "创建的",
   "playlistsCollected": "收藏的",
   "shufflePlay": "随机播放",
@@ -499,6 +517,10 @@
   "refresh": "刷新",
   "renamePlaylist": "重命名",
   "deletePlaylist": "删除歌单",
+  "favPlaylist": "收藏",
+  "unfavPlaylist": "取消收藏",
+  "playlistFaved": "已收藏歌单",
+  "playlistUnfaved": "已取消收藏歌单",
   "delete": "删除",
   "playlistNameHint": "歌单名",
   "deletePlaylistConfirm": "确定删除歌单「{name}」吗？删除后无法恢复。",
@@ -614,6 +636,8 @@
   "statPlaylists": "歌单",
   "showMore": "展开",
   "showLess": "收起",
+  "showPicture": "显示图片",
+  "hidePicture": "隐藏图片",
   "durationHoursMinutes": "{hours} 小时 {minutes} 分",
   "@durationHoursMinutes": {
     "placeholders": {
@@ -778,6 +802,30 @@
   },
   "selectAll": "全选",
   "selectNone": "取消全选",
+  "likeSongsConfirm": "将 {count} 首歌加入我喜欢？",
+  "@likeSongsConfirm": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "unlikeSongsConfirm": "将 {count} 首歌从我喜欢中移除？",
+  "@unlikeSongsConfirm": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "playNextSongsConfirm": "将 {count} 首歌加到下一首播放？",
+  "@playNextSongsConfirm": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "multiSelect": "多选",
   "downloadAll": "全部下载",
   "downloadBatchHint": "共 {count} 首，没有这个音质的自动降一档",
@@ -853,6 +901,7 @@
   "hotkeyRecordTitle": "按下新的组合键",
   "hotkeyRecordHint": "至少按住 Ctrl、Alt、Shift 中的两个，按 Esc 取消",
   "hotkeyClear": "清除",
+  "hotkeyRestoreDefault": "恢复默认",
   "hotkeyLyrics": "打开/关闭桌面歌词",
   "desktopLyrics": "桌面歌词",
   "desktopLyricsHint": "在所有窗口上面显示歌词",

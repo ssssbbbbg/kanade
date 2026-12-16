@@ -3,7 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_en.dart';
@@ -79,8 +79,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -88,9 +87,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -183,6 +180,12 @@ abstract class AppLocalizations {
   /// **'重试'**
   String get retry;
 
+  /// No description provided for @retrying.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在重试…'**
+  String get retrying;
+
   /// No description provided for @loading.
   ///
   /// In zh, this message translates to:
@@ -236,6 +239,18 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'刷歌模式'**
   String get radioRadar;
+
+  /// No description provided for @radioGuessYouLikeHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'按你的口味一直放'**
+  String get radioGuessYouLikeHint;
+
+  /// No description provided for @radioRadarHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'一首接一首'**
+  String get radioRadarHint;
 
   /// No description provided for @radioFailed.
   ///
@@ -620,6 +635,12 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'退出登录'**
   String get logout;
+
+  /// No description provided for @myProfile.
+  ///
+  /// In zh, this message translates to:
+  /// **'个人主页'**
+  String get myProfile;
 
   /// No description provided for @notLoggedIn.
   ///
@@ -1431,6 +1452,24 @@ abstract class AppLocalizations {
   /// **'随机播放时按你的收听习惯挑歌'**
   String get smartShuffleHint;
 
+  /// No description provided for @recommendInLiked.
+  ///
+  /// In zh, this message translates to:
+  /// **'推荐插播'**
+  String get recommendInLiked;
+
+  /// No description provided for @recommendInLikedHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'播放我喜欢时，不时插入一两首你可能喜欢的歌'**
+  String get recommendInLikedHint;
+
+  /// No description provided for @recommendedSong.
+  ///
+  /// In zh, this message translates to:
+  /// **'推荐'**
+  String get recommendedSong;
+
   /// No description provided for @floatOutput.
   ///
   /// In zh, this message translates to:
@@ -1671,6 +1710,12 @@ abstract class AppLocalizations {
   /// **'我的歌单'**
   String get myPlaylists;
 
+  /// No description provided for @mineStats.
+  ///
+  /// In zh, this message translates to:
+  /// **'{playlists} 个歌单 · 喜欢 {liked} 首'**
+  String mineStats(int playlists, int liked);
+
   /// No description provided for @playlistsCreated.
   ///
   /// In zh, this message translates to:
@@ -1712,6 +1757,30 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'删除歌单'**
   String get deletePlaylist;
+
+  /// No description provided for @favPlaylist.
+  ///
+  /// In zh, this message translates to:
+  /// **'收藏'**
+  String get favPlaylist;
+
+  /// No description provided for @unfavPlaylist.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消收藏'**
+  String get unfavPlaylist;
+
+  /// No description provided for @playlistFaved.
+  ///
+  /// In zh, this message translates to:
+  /// **'已收藏歌单'**
+  String get playlistFaved;
+
+  /// No description provided for @playlistUnfaved.
+  ///
+  /// In zh, this message translates to:
+  /// **'已取消收藏歌单'**
+  String get playlistUnfaved;
 
   /// No description provided for @delete.
   ///
@@ -2024,6 +2093,18 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'收起'**
   String get showLess;
+
+  /// No description provided for @showPicture.
+  ///
+  /// In zh, this message translates to:
+  /// **'显示图片'**
+  String get showPicture;
+
+  /// No description provided for @hidePicture.
+  ///
+  /// In zh, this message translates to:
+  /// **'隐藏图片'**
+  String get hidePicture;
 
   /// No description provided for @durationHoursMinutes.
   ///
@@ -2547,6 +2628,24 @@ abstract class AppLocalizations {
   /// **'取消全选'**
   String get selectNone;
 
+  /// No description provided for @likeSongsConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'将 {count} 首歌加入我喜欢？'**
+  String likeSongsConfirm(int count);
+
+  /// No description provided for @unlikeSongsConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'将 {count} 首歌从我喜欢中移除？'**
+  String unlikeSongsConfirm(int count);
+
+  /// No description provided for @playNextSongsConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'将 {count} 首歌加到下一首播放？'**
+  String playNextSongsConfirm(int count);
+
   /// No description provided for @multiSelect.
   ///
   /// In zh, this message translates to:
@@ -2828,6 +2927,12 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'清除'**
   String get hotkeyClear;
+
+  /// No description provided for @hotkeyRestoreDefault.
+  ///
+  /// In zh, this message translates to:
+  /// **'恢复默认'**
+  String get hotkeyRestoreDefault;
 
   /// No description provided for @hotkeyLyrics.
   ///

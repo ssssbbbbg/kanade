@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.1+1
+version: 1.0.2+2
 
 environment:
   sdk: ^3.13.7
@@ -36,7 +36,7 @@ dependencies:
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
-  cupertino_icons: ^1.0.8
+  cupertino_icons: ^2.0.0
   rust_lib_kanade:
     path: rust_builder
   flutter_rust_bridge: 2.13.0
@@ -47,8 +47,8 @@ dependencies:
   path_provider: ^2.1.6
   provider: ^6.1.5+1
   url_launcher: ^6.3.3
-  gal: ^2.3.3
-  window_manager: ^0.5.2
+  gal: ^3.0.1
+  window_manager: ^0.7.2
   # 0.18.19 打了补丁：通知栏封面缓存上限从 1/8 Java 堆改成 4MB，后台不再越播越多
   audio_service:
     path: third_party/audio_service
@@ -56,7 +56,7 @@ dependencies:
   # 拷过来用 2.13.0 重新生成了绑定
   smtc_windows:
     path: third_party/smtc_windows
-  # Hazuki 打过补丁的 1.13.0：圆弧透镜 + Windows 背景折射
+  # 打过补丁的 1.26.1：圆弧透镜 + Windows 背景折射
   liquid_glass_widgets:
     path: third_party/liquid_glass_widgets
   record: ^7.1.2
@@ -81,6 +81,12 @@ dev_dependencies:
     sdk: flutter
   freezed: ^4.0.3
   build_runner: ^2.17.1
+
+# window_manager 的 nativeapi 只在有自绘标题栏的桌面端用，移动端不编它的原生库
+hooks:
+  user_defines:
+    cnativeapi:
+      skip_platforms: [android, ios]
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

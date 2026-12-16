@@ -8,6 +8,8 @@ import '../src/rust/api/types.dart';
 import 'keyed_route.dart';
 import 'follow_button.dart';
 import 'glass.dart';
+import 'pager.dart';
+import 'playlist_actions.dart';
 import 'profile_layout.dart';
 import 'singer_page.dart' show AlbumTile;
 import 'smooth_scroll.dart';
@@ -23,8 +25,14 @@ class UserPage extends StatelessWidget {
   final String euin;
   final String name;
 
-  static Route<void> route(String euin, String name) =>
-      keyedPage('user:$euin', (_) => UserPage(euin: euin, name: name));
+  static String routeName(String euin) => 'user:$euin';
+
+  static Route<void> route(String euin, String name, {bool rise = false}) =>
+      keyedPage(
+        routeName(euin),
+        (_) => UserPage(euin: euin, name: name),
+        rise: rise,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -48,14 +56,25 @@ class _ProfileBody extends StatefulWidget {
   State<_ProfileBody> createState() => _ProfileBodyState();
 }
 
-class _ProfileBodyState extends State<_ProfileBody> {
+class _ProfileBodyState extends State<_ProfileBody>
+    with SingleTickerProviderStateMixin {
   static const _barHeight = 56.0;
+  static const _tabsHeight = 56.0;
+  static const _subTabsHeight = 44.0;
+
+  /// 新分类从这么远的地方滑进来。
+  static const _entry = 72.0;
 
   final _scroll = SmoothScrollController();
   final _marker = GlobalKey();
   bool _likes = false;
   UserAssetKind _kind = UserAssetKind.song;
   late bool _followed = widget.profile.followed;
+
+  /// 分类内容的横向偏移，切换和手指左右滑时用。
+  late final _shift = AnimationController.unbounded(vsync: this);
+  double _drag = 0;
+  bool _dragging = false;
 
   late final _playlists = Pager<PlaylistBrief>(
     (page, _) async {
@@ -77,6 +96,7 @@ class _ProfileBodyState extends State<_ProfileBody> {
   @override
   void dispose() {
     _scroll.dispose();
+    _shift.dispose();
     _playlists.dispose();
     for (final p in _assets.values) {
       p.dispose();
@@ -84,13 +104,76 @@ class _ProfileBodyState extends State<_ProfileBody> {
     super.dispose();
   }
 
-  void _select(VoidCallback change) {
+  void _selectLikes(bool likes) {
     keepPinned(
       _scroll,
       _marker,
       MediaQuery.paddingOf(context).top + _barHeight,
     );
-    setState(change);
+    if (likes == _likes) return;
+    _shift.value = likes ? _entry : -_entry;
+    _shift.animateTo(
+      0,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
+    setState(() => _likes = likes);
+  }
+
+  void _selectKind(UserAssetKind kind) {
+    keepPinned(
+      _scroll,
+      _marker,
+      MediaQuery.paddingOf(context).top + _barHeight,
+    );
+    setState(() => _kind = kind);
+  }
+
+  bool? _neighbor(int step) => switch ((_likes, step)) {
+    (false, 1) => true,
+    (true, -1) => false,
+    _ => null,
+  };
+
+  void _dragStart(DragStartDetails _) {
+    _dragging = true;
+    _shift.stop();
+    _drag = _shift.value / 0.4;
+  }
+
+  void _dragUpdate(DragUpdateDetails d) {
+    _drag += d.delta.dx;
+    if (_neighbor(_drag < 0 ? 1 : -1) == null) _drag = 0;
+    _shift.value = _drag * 0.4;
+  }
+
+  void _dragEnd(DragEndDetails d) {
+    _dragging = false;
+    final drag = _drag;
+    _drag = 0;
+    final v = d.primaryVelocity ?? 0;
+    final step = v.abs() > 400 ? (v < 0 ? 1 : -1) : (drag < 0 ? 1 : -1);
+    final target = _neighbor(step);
+    if (target != null && (drag.abs() > 80 || v.abs() > 400)) {
+      _selectLikes(target);
+    } else {
+      _shift.animateTo(
+        0,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _dragCancel() {
+    if (!_dragging) return;
+    _dragging = false;
+    _drag = 0;
+    _shift.animateTo(
+      0,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   /// 一页结果当成一个条目存，四类资产共用一个 [Pager]。
@@ -116,109 +199,128 @@ class _ProfileBodyState extends State<_ProfileBody> {
     final p = widget.profile;
     final l = AppLocalizations.of(context);
     final top = MediaQuery.paddingOf(context).top;
-    return CustomScrollView(
-      controller: _scroll,
-      slivers: [
-        SliverPersistentHeader(
-          pinned: true,
-          delegate: PinnedBox(
-            height: top + _barHeight,
-            child: Padding(
-              padding: EdgeInsets.only(top: top, left: 72, right: 20),
-              // 头部滚出去以后才显示名字
-              child: ListenableBuilder(
-                listenable: _scroll,
-                builder: (context, child) => Opacity(
-                  opacity: _scroll.hasClients
-                      ? ((_scroll.offset - 70) / 50).clamp(0.0, 1.0)
-                      : 0,
-                  child: child,
+    return GestureDetector(
+      onHorizontalDragStart: _dragStart,
+      onHorizontalDragUpdate: _dragUpdate,
+      onHorizontalDragEnd: _dragEnd,
+      onHorizontalDragCancel: _dragCancel,
+      child: CustomScrollView(
+        controller: _scroll,
+        slivers: [
+          SliverPersistentHeader(
+            pinned: true,
+            delegate: PinnedBox(
+              height: top + _barHeight,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  top: top,
+                  left: GlassBackScaffold.showsBack(context) ? 72 : 20,
+                  right: 20,
                 ),
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Text(
-                    p.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
+                // 头部滚出去以后才显示名字
+                child: ListenableBuilder(
+                  listenable: _scroll,
+                  builder: (context, child) => Opacity(
+                    opacity: _scroll.hasClients
+                        ? ((_scroll.offset - 70) / 50).clamp(0.0, 1.0)
+                        : 0,
+                    child: child,
+                  ),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      p.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-        SliverToBoxAdapter(
-          child: _Head(
-            p,
-            followed: _followed,
-            onFollow: (value) async {
-              await api.setUserFollowed(euin: p.euin, followed: value);
-              if (mounted) setState(() => _followed = value);
-            },
-          ),
-        ),
-        SliverToBoxAdapter(key: _marker),
-        SliverPersistentHeader(
-          pinned: true,
-          delegate: PinnedBox(
-            height: _likes ? 100 : 56,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                PillRow(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  spacing: 12,
-                  children: [
-                    UnderlineTab(
-                      label: l.playlistsCreated,
-                      selected: !_likes,
-                      onTap: () => _select(() => _likes = false),
-                    ),
-                    UnderlineTab(
-                      label: l.userLikes,
-                      selected: _likes,
-                      onTap: () => _select(() => _likes = true),
-                    ),
-                  ],
-                ),
-                if (_likes) ...[
-                  const SizedBox(height: 10),
-                  PillRow(
-                    spacing: 4,
-                    children: [
-                      for (final (kind, label) in [
-                        (UserAssetKind.song, l.tabSongs),
-                        (UserAssetKind.playlist, l.searchKindPlaylist),
-                        (UserAssetKind.album, l.tabAlbums),
-                        (UserAssetKind.video, l.searchKindVideo),
-                      ])
-                        Pill(
-                          label: label,
-                          selected: _kind == kind,
-                          small: true,
-                          onTap: () => _select(() => _kind = kind),
-                        ),
-                    ],
-                  ),
-                ],
-              ],
+          SliverToBoxAdapter(
+            child: _Head(
+              p,
+              followed: _followed,
+              onFollow: (value) async {
+                await api.setUserFollowed(euin: p.euin, followed: value);
+                if (mounted) setState(() => _followed = value);
+              },
             ),
           ),
-        ),
-        if (!_likes)
-          PagedSliver(
-            pager: _playlists,
-            emptyText: p.playlistsHidden ? l.userPrivate : l.userNoPlaylists,
-            itemBuilder: (context, items, i) => _PlaylistTile(items[i]),
-          )
-        else
-          _assetsSliver(l),
-        PinFiller(marker: _marker, pinnedAbove: top + _barHeight),
-      ],
+          SliverToBoxAdapter(key: _marker),
+          SliverPersistentHeader(
+            pinned: true,
+            delegate: PinnedBox(
+              height: _likes ? _tabsHeight + _subTabsHeight : _tabsHeight,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    height: _tabsHeight,
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: UnderlineTabs(
+                        labels: [l.playlistsCreated, l.userLikes],
+                        selected: _likes ? 1 : 0,
+                        onSelect: (i) => _selectLikes(i == 1),
+                      ),
+                    ),
+                  ),
+                  if (_likes)
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.topStart,
+                        child: PillRow(
+                          spacing: 4,
+                          children: [
+                            for (final (kind, label) in [
+                              (UserAssetKind.song, l.tabSongs),
+                              (UserAssetKind.playlist, l.searchKindPlaylist),
+                              (UserAssetKind.album, l.tabAlbums),
+                              (UserAssetKind.video, l.searchKindVideo),
+                            ])
+                              Pill(
+                                label: label,
+                                selected: _kind == kind,
+                                small: true,
+                                onTap: () => _selectKind(kind),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          AnimatedBuilder(
+            animation: _shift,
+            builder: (_, child) => SliverShift(
+              dx: _shift.value,
+              sliver: SliverOpacity(
+                opacity: (1 - _shift.value.abs() / 120).clamp(0.0, 1.0),
+                sliver: child,
+              ),
+            ),
+            child: !_likes
+                ? PagedSliver(
+                    pager: _playlists,
+                    emptyText: p.playlistsHidden
+                        ? l.userPrivate
+                        : l.userNoPlaylists,
+                    emptyTopPadding: 32 + _subTabsHeight,
+                    itemBuilder: (context, items, i) => _PlaylistTile(items[i]),
+                  )
+                : _assetsSliver(l),
+          ),
+          PinFiller(marker: _marker, pinnedAbove: top + _barHeight),
+        ],
+      ),
     );
   }
 
@@ -269,16 +371,19 @@ class _PlaylistTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
-    return ListTile(
-      leading: Cover(p.coverUrl, size: 52, radius: 12),
-      title: Text(
-        p.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+    return PlaylistMenuRegion(
+      id: p.id,
+      child: ListTile(
+        leading: Cover(p.coverUrl, size: 52, radius: 12),
+        title: Text(
+          p.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        ),
+        subtitle: p.songCount > 0 ? Text(l.songCount(p.songCount)) : null,
+        onTap: () => openPage(context, SongListPage.playlist(p.id, p.title)),
       ),
-      subtitle: p.songCount > 0 ? Text(l.songCount(p.songCount)) : null,
-      onTap: () => openPage(context, SongListPage.playlist(p.id, p.title)),
     );
   }
 }

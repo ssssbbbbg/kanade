@@ -2,10 +2,17 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
+import '../../../src/renderer/glass_backdrop_group.dart';
+import '../../../src/renderer/glass_backdrop_group_boundary.dart'
+    show GlassBackdropHoistSlot;
 import '../../../src/renderer/liquid_glass_renderer.dart';
+import '../../../src/widgets/surfaces/bar_item_style_resolver.dart';
+import '../../../src/widgets/surfaces/status_bar_row.dart';
 import '../../../src/widgets/surfaces/vertical_bar_title_row.dart';
 import '../../../theme/glass_theme_helpers.dart';
 import '../../../types/glass_quality.dart';
@@ -48,6 +55,14 @@ abstract final class GlassNavPinnedMetrics {
 
   /// Icon size inside both clusters.
   static const double iconSize = 22.0;
+
+  /// Horizontal padding on each side of a [GlassBarItem.text] label inside its
+  /// capsule in a horizontal bar.
+  static const double textHorizontalPadding = kBarItemTextHorizontalPadding;
+
+  /// Default translucent glass fill alpha for [GlassBarItemStyle.prominent]
+  /// bar capsules when the resolved fill colour is fully opaque.
+  static const double prominentTintAlpha = kBarItemProminentTintAlpha;
 
   /// Height of the toolbar row, matching [GlassAppBar.toolbarHeight].
   static const double toolbarHeight = 44.0;
@@ -242,6 +257,22 @@ class GlassNavMorphCurve extends Curve {
       _simulation.x(t * _settleSeconds) / _terminal;
 }
 
+/// One ancestor route entry shown in the back-button long-press history menu.
+@immutable
+class GlassNavBackHistoryEntry {
+  /// Creates a back-history entry for [route] with display [title].
+  const GlassNavBackHistoryEntry({
+    required this.route,
+    required this.title,
+  });
+
+  /// The ancestor route to pop back to when selected.
+  final ModalRoute<dynamic> route;
+
+  /// The resolved display title for [route].
+  final String title;
+}
+
 /// The chrome to render for the current frame.
 ///
 /// [progress] is the top route's own entrance animation: 1 at rest, running
@@ -264,6 +295,7 @@ class GlassNavPinnedState {
     this.crossFade = false,
     this.presenting,
     this.holdForSheet,
+    this.backHistory = const <GlassNavBackHistoryEntry>[],
   });
 
   /// Chrome of the route beneath the top one.
@@ -336,6 +368,14 @@ class GlassNavPinnedState {
   /// back with the rest of the chrome.
   final void Function(GlassBarSheetItem item, GlassMorphAnchor anchor)?
       holdForSheet;
+
+  /// Ancestor routes available in the back-button long-press history menu,
+  /// ordered nearest ancestor first.
+  ///
+  /// Empty when the back-button history menu is disabled, a custom `onBack`
+  /// callback overrides the back button, no ancestor routes exist, or no
+  /// ancestor route carries a resolvable title.
+  final List<GlassNavBackHistoryEntry> backHistory;
 }
 
 /// Renders the pinned leading and trailing clusters above the [Navigator].
@@ -402,7 +442,26 @@ class GlassNavPinnedHost extends StatelessWidget {
       return _buildVertical(context, verticalBar, coverageScale, settings);
     }
 
-    Widget chrome = Stack(
+    double? heightOf(GlassNavBarRegistration r) {
+      if (r.toolbarHeight == null && r.buttonSize == null) return null;
+      return math.max(
+        r.toolbarHeight ?? GlassNavPinnedMetrics.toolbarHeight,
+        r.buttonSize ?? 0.0,
+      );
+    }
+
+    final barHeight = heightOf(state.flowTo) ??
+        heightOf(state.flowFrom) ??
+        GlassNavPinnedMetrics.toolbarHeight;
+    final statusRow = StatusBarRow.of(context);
+
+    final checkOverlap = state.settled &&
+        !state.crossFade &&
+        state.coverage == 0.0 &&
+        state.presenting == null;
+
+    Widget chrome = _PinnedBarOverlapStack(
+      checkOverlap: checkOverlap,
       clipBehavior: Clip.none,
       children: [
         for (final side in _BarSide.values)
@@ -415,6 +474,7 @@ class GlassNavPinnedHost extends StatelessWidget {
               state: state,
               groupsFor: (context, registration) => groupGlassNavBarItems(
                 _itemsFor(context, state, registration, side),
+                buttonSize: registration.buttonSize,
               ),
               anchoredAtStart: (side == _BarSide.leading) ==
                   (textDirection == TextDirection.ltr),
@@ -422,6 +482,7 @@ class GlassNavPinnedHost extends StatelessWidget {
                   ? AlignmentDirectional.centerStart
                   : AlignmentDirectional.centerEnd,
               coverageScale: coverageScale,
+              minCross: statusRow == null ? barHeight : 0.0,
             ),
           ),
       ],
@@ -438,16 +499,49 @@ class GlassNavPinnedHost extends StatelessWidget {
         state.flowFrom.horizontalInset ??
         GlassNavPinnedMetrics.horizontalPadding;
 
+    final bool startsLocalGroup = GlassBackdropGroup.keyOf(context) == null;
+    final Widget groupedChrome = GlassIsolationScope(
+      isolated: true,
+      defaultQuality: GlassQuality.premium,
+      child: GlassBackdropGroup(
+        joinEnclosing: true,
+        child: Stack(
+          fit: StackFit.passthrough,
+          clipBehavior: Clip.none,
+          children: [
+            if (startsLocalGroup)
+              const Positioned.fill(
+                key: ValueKey('glass_nav_pinned_backdrop_hoist'),
+                child: IgnorePointer(child: GlassBackdropHoistSlot()),
+              ),
+            KeyedSubtree(
+              key: const ValueKey('glass_nav_pinned_chrome_content'),
+              child: chrome,
+            ),
+          ],
+        ),
+      ),
+    );
+
+    // On iPhone Duo's inner display held upright the chrome shares the status
+    // bar's row, centred in it, as the route's own bar lays its row out.
+    if (statusRow != null) {
+      return Positioned(
+        top: statusRow.top +
+            (statusRow.height - GlassNavPinnedMetrics.toolbarHeight) / 2,
+        left: statusRow.left,
+        right: statusRow.right,
+        height: GlassNavPinnedMetrics.toolbarHeight,
+        child: groupedChrome,
+      );
+    }
+
     return Positioned(
       top: topPad,
       left: inset,
       right: inset,
-      height: GlassNavPinnedMetrics.toolbarHeight,
-      child: GlassIsolationScope(
-        isolated: true,
-        defaultQuality: GlassQuality.premium,
-        child: chrome,
-      ),
+      height: barHeight,
+      child: groupedChrome,
     );
   }
 
@@ -505,6 +599,7 @@ class GlassNavPinnedHost extends StatelessWidget {
               _itemsFor(context, state, registration, side)
                   .where((item) => _goesInStrip(item, vertical: false))
                   .toList(),
+              buttonSize: registration.buttonSize,
             ),
         ];
 
@@ -583,6 +678,131 @@ class GlassNavPinnedHost extends StatelessWidget {
 // Clusters
 // =============================================================================
 
+/// [Stack] subclass that reports a debug [FlutterError] when the pinned
+/// horizontal bar's leading and trailing clusters overlap at rest.
+///
+/// Subclassing [Stack] / [RenderStack] preserves hit-testing, paint order,
+/// `Positioned.directional` layout, and `Stack` / `RenderStack` subtype checks,
+/// with zero release-build overhead.
+class _PinnedBarOverlapStack extends Stack {
+  const _PinnedBarOverlapStack({
+    required this.checkOverlap,
+    super.clipBehavior,
+    super.children,
+  });
+
+  final bool checkOverlap;
+
+  @override
+  _RenderPinnedBarOverlapStack createRenderObject(BuildContext context) {
+    return _RenderPinnedBarOverlapStack(
+      checkOverlap: checkOverlap,
+      alignment: alignment,
+      textDirection: textDirection ?? Directionality.maybeOf(context),
+      fit: fit,
+      clipBehavior: clipBehavior,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderPinnedBarOverlapStack renderObject,
+  ) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.checkOverlap = checkOverlap;
+  }
+}
+
+class _RenderPinnedBarOverlapStack extends RenderStack {
+  _RenderPinnedBarOverlapStack({
+    required bool checkOverlap,
+    super.alignment,
+    super.textDirection,
+    super.fit,
+    super.clipBehavior,
+  }) : _checkOverlap = checkOverlap;
+
+  static const double _overlapTolerance = 0.5;
+
+  bool _checkOverlap;
+  (double, double, double)? _lastReportedOverlap;
+
+  set checkOverlap(bool value) {
+    if (_checkOverlap == value) return;
+    _checkOverlap = value;
+    assert(() {
+      if (_checkOverlap) {
+        markNeedsLayout();
+      } else {
+        _lastReportedOverlap = null;
+      }
+      return true;
+    }());
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    assert(() {
+      _debugCheckClusterOverlap();
+      return true;
+    }());
+  }
+
+  void _debugCheckClusterOverlap() {
+    if (!_checkOverlap || !constraints.hasBoundedWidth || size.width <= 0) {
+      _lastReportedOverlap = null;
+      return;
+    }
+    final leading = firstChild;
+    final trailing = leading == null ? null : childAfter(leading);
+    if (leading == null || trailing == null) {
+      _lastReportedOverlap = null;
+      return;
+    }
+    final leadingWidth = leading.size.width;
+    final trailingWidth = trailing.size.width;
+    final availableWidth = size.width;
+    if (leadingWidth <= 0 || trailingWidth <= 0) {
+      _lastReportedOverlap = null;
+      return;
+    }
+    final overflow = leadingWidth + trailingWidth - availableWidth;
+    if (overflow <= _overlapTolerance) {
+      _lastReportedOverlap = null;
+      return;
+    }
+    final signature = (leadingWidth, trailingWidth, availableWidth);
+    if (_lastReportedOverlap == signature) return;
+    _lastReportedOverlap = signature;
+
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: FlutterError.fromParts([
+          ErrorSummary(
+            'GlassNavPinnedHost leading and trailing clusters overlap by '
+            '${overflow.toStringAsFixed(1)} pt.',
+          ),
+          ErrorDescription(
+            'Leading cluster width (${leadingWidth.toStringAsFixed(1)} pt) + '
+            'trailing cluster width (${trailingWidth.toStringAsFixed(1)} pt) '
+            'exceeds available bar width '
+            '(${availableWidth.toStringAsFixed(1)} pt).',
+          ),
+          ErrorHint(
+            'Reduce the number of GlassBarItem entries, shorten '
+            'GlassBarItem.text / GlassBarItem.custom widths, or collapse '
+            'secondary actions into a GlassBarItem.menu.',
+          ),
+        ]),
+        library: 'liquid_glass_widgets',
+        context: ErrorDescription('during layout of $runtimeType'),
+      ),
+    );
+  }
+}
+
 /// Which edge of the bar a cluster is anchored to.
 ///
 /// Direction-relative, not absolute: the leading cluster sits on the left in
@@ -605,6 +825,7 @@ class GlassNavBarGroup {
     required this.items,
     required this.background,
     this.axis = Axis.horizontal,
+    this.buttonSize,
   });
 
   /// The items sharing this group's background, leading to trailing.
@@ -617,6 +838,11 @@ class GlassNavBarGroup {
   /// iPhone Duo's vertical strip.
   final Axis axis;
 
+  /// Optional diameter override for standalone buttons in a horizontal bar.
+  ///
+  /// Defaults to [GlassNavPinnedMetrics.backDiameter] (`44.0`) when null.
+  final double? buttonSize;
+
   /// Whether a glass shell is drawn behind [items].
   bool get glass =>
       background != GlassBarItemBackground.none &&
@@ -625,17 +851,27 @@ class GlassNavBarGroup {
   /// Thickness of the shell across the bar: its height in a horizontal bar,
   /// its width in the vertical strip.
   ///
-  /// A group that shares with nothing is the 44pt circular button iOS 26 draws
-  /// for a lone bar item — at that height the capsule's 22pt radius is clamped
-  /// to exactly half the box, so the rounded rectangle *is* a circle. A shared
-  /// capsule keeps the taller icon-slot height it has always had. In the strip
-  /// every control is [GlassVerticalBarMetrics.controlExtent] wide.
+  /// A group that shares with nothing is the circular button iOS 26 draws
+  /// for a lone bar item — at that height the capsule's [borderRadius] is
+  /// clamped to exactly half the box, so the rounded rectangle *is* a circle.
+  /// A shared capsule keeps the 2pt taller icon-slot height it has always had.
+  /// In the strip every control is [GlassVerticalBarMetrics.controlExtent]
+  /// wide.
   double get crossExtent {
     if (axis == Axis.vertical) return GlassVerticalBarMetrics.controlExtent;
+    final diameter = buttonSize ?? GlassNavPinnedMetrics.backDiameter;
     return background == GlassBarItemBackground.shared
-        ? GlassNavPinnedMetrics.slot
-        : GlassNavPinnedMetrics.backDiameter;
+        ? diameter +
+            (GlassNavPinnedMetrics.slot - GlassNavPinnedMetrics.backDiameter)
+        : diameter;
   }
+
+  /// Corner radius of the group's glass shell before any morph scale.
+  ///
+  /// Half of [crossExtent] so a single-item group (whether `separate` at `44pt`
+  /// or `shared` at `46pt`) is always a true circle and a multi-item capsule
+  /// always has semicircular stadium ends.
+  double get borderRadius => crossExtent / 2.0;
 
   /// Length of an icon slot along the bar.
   ///
@@ -649,7 +885,12 @@ class GlassNavBarGroup {
       : crossExtent;
 
   /// Press-stretch factor for the shell.
-  double get stretch => background == GlassBarItemBackground.shared
+  ///
+  /// Shared capsules and text pills use [GlassNavPinnedMetrics.capsuleStretch]
+  /// (`0.15`) so wider pills do not over-stretch; circular standalone icons
+  /// keep [GlassNavPinnedMetrics.buttonStretch] (`0.5`).
+  double get stretch => background == GlassBarItemBackground.shared ||
+          items.any((item) => item is GlassBarTextItem)
       ? GlassNavPinnedMetrics.capsuleStretch
       : GlassNavPinnedMetrics.buttonStretch;
 
@@ -672,6 +913,7 @@ class GlassNavBarGroup {
 List<GlassNavBarGroup> groupGlassNavBarItems(
   List<GlassBarItem> items, {
   Axis axis = Axis.horizontal,
+  double? buttonSize,
 }) {
   final groups = <GlassNavBarGroup>[];
   var run = <GlassBarActionItem>[];
@@ -682,6 +924,7 @@ List<GlassNavBarGroup> groupGlassNavBarItems(
       items: run,
       background: GlassBarItemBackground.shared,
       axis: axis,
+      buttonSize: buttonSize,
     ));
     run = <GlassBarActionItem>[];
   }
@@ -709,6 +952,7 @@ List<GlassNavBarGroup> groupGlassNavBarItems(
       items: [item],
       background: item.background,
       axis: axis,
+      buttonSize: buttonSize,
     ));
   }
   flushRun();
@@ -808,8 +1052,9 @@ List<GlassNavBarGroup> fitGlassNavStripGroups(
       entries.addAll(item.menuItems);
       continue;
     }
+    if (!item.hasTap) continue;
     entries.add(GlassMenuItem(
-      title: item.label ?? '',
+      title: item.label ?? (item is GlassBarTextItem ? item.title : ''),
       icon: switch (item) {
         GlassBarIconItem(:final icon) => icon,
         GlassBarSheetItem(:final icon) => icon,
@@ -820,6 +1065,7 @@ List<GlassNavBarGroup> fitGlassNavStripGroups(
           item is GlassBarSheetItem ? () => item.onPresent(null) : item.onTap,
     ));
   }
+  if (entries.isEmpty) return kept;
   return [
     ...kept,
     GlassNavBarGroup(
@@ -829,6 +1075,8 @@ List<GlassNavBarGroup> fitGlassNavStripGroups(
           menuItems: entries,
           id: _overflowItemId,
           background: GlassBarItemBackground.separate,
+          useRootOverlay:
+              overflow.any((i) => i is GlassBarMenuItem && i.useRootOverlay),
         ),
       ],
       background: GlassBarItemBackground.separate,
@@ -866,6 +1114,20 @@ double _groupPhaseAt(
 /// button that survives a transition holds its place instead of being matched
 /// positionally against whatever the destination happens to put first.
 const Object _backItemId = #glassNavBackItem;
+
+/// Hold duration before long-pressing the pinned back button opens the
+/// navigation history menu (matches iOS `UINavigationBar`).
+const Duration _kBackHistoryHoldDuration = Duration(milliseconds: 600);
+
+/// Finger travel required after the back-history menu opens before continuous
+/// glide-to-select arms, preventing thumb jitter on finger lift from
+/// activating the topmost ancestor row accidentally.
+const double _kBackHistoryGlideSlop = 10.0;
+
+/// Width of the back-button navigation history menu in logical pixels.
+///
+/// Matches iOS 27 `_UIContextMenuListView` (`250.0 pt`).
+const double _kBackHistoryMenuWidth = 250.0;
 
 /// The automatic back button, as an ordinary item.
 ///
@@ -934,6 +1196,7 @@ class _PinnedSide extends StatelessWidget {
     required this.scaleAlignment,
     required this.coverageScale,
     this.axis = Axis.horizontal,
+    this.minCross = 0.0,
   });
 
   final GlassNavPinnedState state;
@@ -957,6 +1220,12 @@ class _PinnedSide extends StatelessWidget {
 
   /// The direction groups run in.
   final Axis axis;
+
+  /// Minimum thickness of the run across its axis at rest.
+  ///
+  /// Centres shells vertically inside a taller toolbar without bounding
+  /// `maxHeight`, so the gel swell is never clamped.
+  final double minCross;
 
   @override
   Widget build(BuildContext context) {
@@ -1036,7 +1305,7 @@ class _PinnedSide extends StatelessWidget {
         state.transition != GlassEffectTransition.identity &&
         !GlassAccessibilityData.of(context).reduceMotion;
     bool buds(GlassNavBarGroup group) =>
-        group.glass && group.items.every((item) => item.tintColor == null);
+        group.glass && !group.items.any(barItemHasCustomShellMaterial);
 
     // The neighbour a group buds from: the one beyond it, which it pushes
     // away, or else the one nearer the edge.
@@ -1135,6 +1404,7 @@ class _PinnedSide extends StatelessWidget {
           ? GlassVerticalBarMetrics.spacing
           : GlassNavPinnedMetrics.groupGap,
       positionT: positionT,
+      minCross: minCross,
       children: children,
     );
 
@@ -1218,6 +1488,7 @@ class _PinnedRun extends MultiChildRenderObjectWidget {
     required this.anchoredAtStart,
     required this.spacing,
     required this.positionT,
+    this.minCross = 0.0,
     required super.children,
   });
 
@@ -1234,12 +1505,16 @@ class _PinnedRun extends MultiChildRenderObjectWidget {
   /// Interpolation from the outgoing run to the incoming one.
   final double positionT;
 
+  /// Minimum thickness across the run at rest.
+  final double minCross;
+
   @override
   RenderObject createRenderObject(BuildContext context) => _RenderPinnedRun(
         axis: axis,
         anchoredAtStart: anchoredAtStart,
         spacing: spacing,
         positionT: positionT,
+        minCross: minCross,
       );
 
   @override
@@ -1248,7 +1523,8 @@ class _PinnedRun extends MultiChildRenderObjectWidget {
       ..axis = axis
       ..anchoredAtStart = anchoredAtStart
       ..spacing = spacing
-      ..positionT = positionT;
+      ..positionT = positionT
+      ..minCross = minCross;
   }
 }
 
@@ -1261,10 +1537,12 @@ class _RenderPinnedRun extends RenderBox
     required bool anchoredAtStart,
     required double spacing,
     required double positionT,
+    double minCross = 0.0,
   })  : _axis = axis,
         _anchoredAtStart = anchoredAtStart,
         _spacing = spacing,
-        _positionT = positionT;
+        _positionT = positionT,
+        _minCross = minCross;
 
   Axis _axis;
   set axis(Axis value) {
@@ -1291,6 +1569,13 @@ class _RenderPinnedRun extends RenderBox
   set positionT(double value) {
     if (_positionT == value) return;
     _positionT = value;
+    markNeedsLayout();
+  }
+
+  double _minCross;
+  set minCross(double value) {
+    if (_minCross == value) return;
+    _minCross = value;
     markNeedsLayout();
   }
 
@@ -1356,7 +1641,7 @@ class _RenderPinnedRun extends RenderBox
 
     // Across the run every shell centres on the thickest one at rest, so a
     // swelling shell and its neighbours share a centre line.
-    var rest = 0.0;
+    var rest = _minCross;
     for (var i = 0; i < datas.length; i++) {
       rest = math.max(rest, datas[i].restCross ?? _crossOf(sizes[i]));
     }
@@ -1364,7 +1649,7 @@ class _RenderPinnedRun extends RenderBox
     final distances = <double>[];
     final offsets = <double>[];
     var main = 0.0;
-    var cross = 0.0;
+    var cross = _minCross;
     for (var i = 0; i < datas.length; i++) {
       final from = distanceOn(i, from: true);
       final to = distanceOn(i, from: false);
@@ -1556,13 +1841,20 @@ class GlassNavActionSlot {
   /// Whether this item exists only on the outgoing route.
   bool get isExit => toItem == null;
 
-  /// Whether both sides exist but render different content.
+  /// Whether both sides exist but render different content or visual style.
   bool get crossFades {
     final from = fromItem;
     final to = toItem;
-    return from != null &&
-        to != null &&
-        !_sameContent(from.content, to.content);
+    if (from == null || to == null) return false;
+    if (from.style != to.style ||
+        from.tintColor != to.tintColor ||
+        from.enabled != to.enabled) {
+      return true;
+    }
+    if (from is GlassBarTextItem && to is GlassBarTextItem) {
+      return from.title != to.title || from.textStyle != to.textStyle;
+    }
+    return !_sameContent(from.content, to.content);
   }
 
   /// Whether two content widgets draw the same thing.
@@ -2200,6 +2492,18 @@ class _PinnedGroupState extends State<_PinnedGroup> {
   /// Drives the pull-down of whichever item is currently the menu trigger.
   final GlassMenuController _menu = GlassMenuController();
 
+  /// Frozen menu items captured when the back-button history menu opens so
+  /// the closing morph never collapses its rows as `popUntil` updates the
+  /// route stack.
+  List<Widget>? _openBackHistoryItems;
+
+  /// Global pointer position when the 600 ms hold on the back button fired.
+  Offset? _backHistoryGlideOrigin;
+
+  /// Whether the finger has moved past [_kBackHistoryGlideSlop] since the
+  /// history menu opened and is actively gliding across rows.
+  bool _backHistoryGlideArmed = false;
+
   /// The morph anchor of this group's shell.
   ///
   /// Written as the trigger builds and read at tap time, never captured: the
@@ -2217,6 +2521,70 @@ class _PinnedGroupState extends State<_PinnedGroup> {
     final anchor = _anchor;
     if (anchor != null) widget.state.holdForSheet?.call(item, anchor);
     item.onPresent(anchor);
+  }
+
+  List<Widget> _buildBackHistoryItems(GlassNavPinnedState state) {
+    return <Widget>[
+      for (final entry in state.backHistory)
+        GlassMenuItem(
+          title: entry.title,
+          onTap: () {
+            final nav = state.topRoute.navigator;
+            if (nav != null && entry.route.isActive) {
+              nav.popUntil((route) => identical(route, entry.route));
+            }
+          },
+        ),
+    ];
+  }
+
+  void _openBackHistoryMenu(List<Widget> items) {
+    if (items.isEmpty) return;
+    _openBackHistoryItems = items;
+    HapticFeedback.selectionClick();
+    _menu.open();
+  }
+
+  void _handleBackHistoryLongPressStart(
+    GlassNavPinnedState state,
+    List<Widget> items,
+    LongPressStartDetails details,
+  ) {
+    if (!state.settled || items.isEmpty) return;
+    _backHistoryGlideOrigin = details.globalPosition;
+    _backHistoryGlideArmed = false;
+    _openBackHistoryMenu(items);
+  }
+
+  void _handleBackHistoryLongPressMove(LongPressMoveUpdateDetails details) {
+    if (!_menu.isOpen) return;
+    final origin = _backHistoryGlideOrigin;
+    if (!_backHistoryGlideArmed) {
+      if (origin == null ||
+          (details.globalPosition - origin).distance < _kBackHistoryGlideSlop) {
+        return;
+      }
+      _backHistoryGlideArmed = true;
+    }
+    _menu.glideTo(details.globalPosition);
+  }
+
+  void _handleBackHistoryLongPressEnd(LongPressEndDetails details) {
+    final armed = _backHistoryGlideArmed;
+    _backHistoryGlideOrigin = null;
+    _backHistoryGlideArmed = false;
+    if (armed) {
+      _menu.endGlide();
+    }
+  }
+
+  void _handleBackHistoryLongPressCancel() {
+    final armed = _backHistoryGlideArmed;
+    _backHistoryGlideOrigin = null;
+    _backHistoryGlideArmed = false;
+    if (armed) {
+      _menu.cancelGlide();
+    }
   }
 
   @override
@@ -2316,13 +2684,30 @@ class _PinnedGroupState extends State<_PinnedGroup> {
     // rest, where that is always the incoming side, but the trigger is rebuilt
     // every frame and must agree with the icons actually on screen. Only the
     // first menu item counts, matching GlassButtonGroup.
+    final activeItems = showsIncoming ? toItems : fromItems;
     GlassBarMenuItem? menuItem;
-    for (final item in showsIncoming ? toItems : fromItems) {
+    for (final item in activeItems) {
       if (item is GlassBarMenuItem) {
         menuItem = item;
         break;
       }
     }
+
+    if (!_menu.isOpen && _openBackHistoryItems != null) {
+      _openBackHistoryItems = null;
+    }
+    final isBackGroup = menuItem == null &&
+        activeItems.length == 1 &&
+        activeItems.first.id == _backItemId;
+    final backHistoryItems = isBackGroup && state.backHistory.isNotEmpty
+        ? _buildBackHistoryItems(state)
+        : const <Widget>[];
+    final canOpenBackHistory =
+        isBackGroup && state.settled && backHistoryItems.isNotEmpty;
+    final effectiveMenuItems = menuItem?.menuItems ??
+        (_menu.isOpen && _openBackHistoryItems != null
+            ? _openBackHistoryItems!
+            : backHistoryItems);
 
     // Where each slot sits within each group, leading to trailing.
     final orders = <_SlotOrder>[];
@@ -2458,9 +2843,9 @@ class _PinnedGroupState extends State<_PinnedGroup> {
               child: _ClusterItem(
                 item: fromItem,
                 enabled: false,
+                crossExtent: fromGroup.crossExtent,
                 slotExtent: fromGroup.slotExtent,
                 axis: fromGroup.axis,
-                tintColor: fromItem.tintColor,
               ),
             ));
           }
@@ -2479,9 +2864,9 @@ class _PinnedGroupState extends State<_PinnedGroup> {
             child: _ClusterItem(
               item: fromItem,
               enabled: false,
+              crossExtent: fromGroup.crossExtent,
               slotExtent: fromGroup.slotExtent,
               axis: fromGroup.axis,
-              tintColor: fromItem.tintColor,
             ),
           ));
         }
@@ -2511,11 +2896,33 @@ class _PinnedGroupState extends State<_PinnedGroup> {
               child: _ClusterItem(
                 item: toItem,
                 enabled: state.settled,
+                crossExtent: toGroup.crossExtent,
                 slotExtent: toGroup.slotExtent,
                 axis: toGroup.axis,
-                tintColor: toItem.tintColor,
                 onMenuTap: identical(toItem, menuItem) ? _menu.open : null,
                 onSheetTap: _presentSheet,
+                onLongPressStart: canOpenBackHistory && toItem.id == _backItemId
+                    ? (details) => _handleBackHistoryLongPressStart(
+                          state,
+                          backHistoryItems,
+                          details,
+                        )
+                    : null,
+                onLongPressMoveUpdate:
+                    canOpenBackHistory && toItem.id == _backItemId
+                        ? _handleBackHistoryLongPressMove
+                        : null,
+                onLongPressEnd: canOpenBackHistory && toItem.id == _backItemId
+                    ? _handleBackHistoryLongPressEnd
+                    : null,
+                onLongPressCancel:
+                    canOpenBackHistory && toItem.id == _backItemId
+                        ? _handleBackHistoryLongPressCancel
+                        : null,
+                onAccessibilityLongPress:
+                    canOpenBackHistory && toItem.id == _backItemId
+                        ? () => _openBackHistoryMenu(backHistoryItems)
+                        : null,
               ),
             ));
           }
@@ -2540,11 +2947,32 @@ class _PinnedGroupState extends State<_PinnedGroup> {
             child: _ClusterItem(
               item: toItem,
               enabled: state.settled,
+              crossExtent: toGroup.crossExtent,
               slotExtent: toGroup.slotExtent,
               axis: toGroup.axis,
-              tintColor: toItem.tintColor,
               onMenuTap: identical(toItem, menuItem) ? _menu.open : null,
               onSheetTap: _presentSheet,
+              onLongPressStart: canOpenBackHistory && toItem.id == _backItemId
+                  ? (details) => _handleBackHistoryLongPressStart(
+                        state,
+                        backHistoryItems,
+                        details,
+                      )
+                  : null,
+              onLongPressMoveUpdate:
+                  canOpenBackHistory && toItem.id == _backItemId
+                      ? _handleBackHistoryLongPressMove
+                      : null,
+              onLongPressEnd: canOpenBackHistory && toItem.id == _backItemId
+                  ? _handleBackHistoryLongPressEnd
+                  : null,
+              onLongPressCancel: canOpenBackHistory && toItem.id == _backItemId
+                  ? _handleBackHistoryLongPressCancel
+                  : null,
+              onAccessibilityLongPress:
+                  canOpenBackHistory && toItem.id == _backItemId
+                      ? () => _openBackHistoryMenu(backHistoryItems)
+                      : null,
             ),
           ));
         }
@@ -2608,13 +3036,18 @@ class _PinnedGroupState extends State<_PinnedGroup> {
             _anchor = anchor;
             return GlassMenu(
               controller: _menu,
-              items: menuItem?.menuItems ?? const <Widget>[],
+              items: effectiveMenuItems,
               menuAlignment: menuItem?.menuAlignment,
               // The fallback is never read: with no menu item there is no
               // trigger to open one. It matches GlassMenu's own default.
-              menuWidth: menuItem?.menuWidth ?? 200,
+              menuWidth: menuItem?.menuWidth ??
+                  (isBackGroup ? _kBackHistoryMenuWidth : 200),
               menuHeight: menuItem?.menuHeight,
+              settings: menuItem?.menuSettings,
+              autoAdjustToScreen: true,
               platformViewBackdrop: platformViewBackdrop,
+              useRootOverlay: menuItem?.useRootOverlay ?? false,
+              menuSemanticLabel: isBackGroup ? 'Navigation history' : null,
               triggerBuilder: (context, _) => toGroup.glass
                   ? _buildShell(
                       cluster: cluster,
@@ -2623,15 +3056,23 @@ class _PinnedGroupState extends State<_PinnedGroup> {
                         toGroup.stretch,
                         clampedT,
                       )!,
+                      borderRadius: lerpDouble(
+                        fromGroup.borderRadius,
+                        toGroup.borderRadius,
+                        clampedT,
+                      )!,
                       morphScale: morphScale,
                       platformViewBackdrop: platformViewBackdrop,
-                      // Forward tintColor from a single-item separate group.
-                      // Multi-item shared groups never have tintColor
-                      // (asserted in groupGlassNavBarItems), so items.first is
-                      // always the only item.
-                      tintColor: toGroup.items.length == 1
-                          ? toGroup.items.first.tintColor
-                          : null,
+                      interactive: toGroup.items.any((item) => item.enabled),
+                      settings: resolveMorphingBarGroupSettings(
+                        context,
+                        fromGlass: fromGroup.glass,
+                        fromItems: fromGroup.items,
+                        toGlass: toGroup.glass,
+                        toItems: toGroup.items,
+                        t: clampedT,
+                        settled: state.settled,
+                      ),
                     )
                   : cluster,
             );
@@ -2653,33 +3094,33 @@ class _PinnedGroupState extends State<_PinnedGroup> {
   Widget _buildShell({
     required Widget cluster,
     required double stretch,
+    required double borderRadius,
     required double morphScale,
     required bool platformViewBackdrop,
-    Color? tintColor,
+    required bool interactive,
+    LiquidGlassSettings? settings,
   }) {
-    // Build LiquidGlassSettings only when a tint is requested.
-    // GlassBodyMode.clear performs direct alpha-composite tinting, preserving
-    // the exact design-token hex value while retaining specular and Fresnel
-    // rim physics — matching iOS 26's Metal path for coloured bar buttons.
-    // The tint replaces the body colour only: it starts from the bar's button
-    // settings, so the capsule keeps the outline and rim its neighbours get.
-    final settings = tintColor != null
-        ? (DefaultButtonSettings.of(context) ?? const LiquidGlassSettings())
-            .copyWith(glassColor: tintColor, bodyMode: GlassBodyMode.clear)
-        : null;
     return GlassButton.custom(
       onTap: () {},
       platformViewBackdrop: platformViewBackdrop,
       // The radius scales with the gel so the shape stays a true scaled
       // capsule rather than squaring off as it inflates.
       shape: LiquidRoundedRectangle(
-        borderRadius: GlassNavPinnedMetrics.capsuleRadius * morphScale,
+        borderRadius: borderRadius * morphScale,
       ),
       // Sized by the measured cluster, exactly as GlassButtonGroup.icons
       // sizes to its content.
       width: null,
       height: null,
-      stretch: stretch,
+      // When every item in the capsule is disabled, suppress press lift,
+      // stretch, and glow while keeping the neutral glass shell at full
+      // clarity (never wrapping the glass in an ancestor Opacity).
+      interactionScale: interactive ? null : 1.0,
+      stretch: interactive ? stretch : 0.0,
+      glowRadius: interactive ? null : 0.0,
+      glowOpacity: interactive ? null : 0.0,
+      ambientBaseLight: interactive ? null : 0.0,
+      pressLightColor: interactive ? null : const Color(0x00000000),
       useOwnLayer: !widget.grouped,
       canRequestFocus: false,
       excludeFromSemantics: true,
@@ -2721,27 +3162,31 @@ class _OwnGlassDissolve extends StatelessWidget {
 
 /// One item's content inside the cluster.
 ///
-/// Icons are padded to the standard slot width; custom content is measured at
-/// whatever width it wants, which is what lets it sit in the bar at all.
+/// Icons are padded to the standard slot width; text items size to their
+/// styled label with horizontal pill padding and a minimum width equal to the
+/// shell's cross extent; custom content is measured at whatever width it wants.
 class _ClusterItem extends StatelessWidget {
   const _ClusterItem({
     required this.item,
     required this.enabled,
+    required this.crossExtent,
     required this.slotExtent,
     this.axis = Axis.horizontal,
-    this.tintColor,
     this.onMenuTap,
     this.onSheetTap,
+    this.onLongPressStart,
+    this.onLongPressMoveUpdate,
+    this.onLongPressEnd,
+    this.onLongPressCancel,
+    this.onAccessibilityLongPress,
   });
 
   final GlassBarActionItem item;
   final bool enabled;
 
-  /// Tint colour forwarded from [GlassBarActionItem.tintColor].
-  ///
-  /// When non-null, the icon/label foreground is set to high-contrast white
-  /// or black so content remains readable over the coloured glass capsule.
-  final Color? tintColor;
+  /// Cross-axis thickness of the group shell (capsule height in a horizontal
+  /// bar, strip width in a vertical strip).
+  final double crossExtent;
 
   /// Length an icon is padded to along the bar, matching the group it sits
   /// in.
@@ -2761,41 +3206,51 @@ class _ClusterItem extends StatelessWidget {
   /// in. Supplied on the same terms as [onMenuTap].
   final void Function(GlassBarSheetItem item)? onSheetTap;
 
+  /// Starts a `600 ms` hold gesture (used by the back-button history menu).
+  final GestureLongPressStartCallback? onLongPressStart;
+
+  /// Tracks finger motion after [onLongPressStart] for continuous
+  /// slide-to-select.
+  final GestureLongPressMoveUpdateCallback? onLongPressMoveUpdate;
+
+  /// Ends a continuous slide-to-select gesture.
+  final GestureLongPressEndCallback? onLongPressEnd;
+
+  /// Cancels an in-progress slide-to-select gesture.
+  final GestureLongPressCancelCallback? onLongPressCancel;
+
+  /// Opens the back-button history menu via assistive technology long-press.
+  final VoidCallback? onAccessibilityLongPress;
+
   @override
   Widget build(BuildContext context) {
-    // Promoted to a local so the switch below and the sheet branch further
-    // down can both narrow it.
+    // Promoted to a local so the sheet branch below can narrow it.
     final item = this.item;
     final interactive = enabled && item.enabled;
 
-    Widget slot(Widget icon) => axis == Axis.vertical
-        ? SizedBox(height: slotExtent, child: Center(child: icon))
-        : SizedBox(width: slotExtent, child: Center(child: icon));
-
-    Widget content = switch (item) {
-      GlassBarIconItem(:final icon) => slot(icon),
-      GlassBarMenuItem(:final icon) => slot(icon),
-      GlassBarSheetItem(:final icon) => slot(icon),
-      GlassBarCustomItem(:final child) => child,
-    };
-
-    content = IconTheme.merge(
-      data: IconThemeData(
-        size: GlassNavPinnedMetrics.iconSize,
-        // When a tint colour is active, flip the foreground to high-contrast
-        // white or black so it remains readable over the coloured capsule.
-        // Falls back to the standard CupertinoColors.label when untinted.
-        color: tintColor != null
-            ? (tintColor!.computeLuminance() > 0.35
-                ? const Color(0xFF000000)
-                : const Color(0xFFFFFFFF))
-            : CupertinoColors.label.resolveFrom(context),
-      ),
-      child: content,
+    Widget content = buildBarItemSlotContent(
+      context,
+      item: item,
+      crossExtent: crossExtent,
+      slotExtent: slotExtent,
+      iconSize: GlassNavPinnedMetrics.iconSize,
+      axis: axis,
+      imposeCrossExtent: false,
     );
 
     if (!item.enabled) {
       content = Opacity(opacity: 0.5, child: content);
+    }
+
+    if (!item.hasTap && onMenuTap == null) {
+      if (item.label != null && item.label!.isNotEmpty) {
+        return Semantics(
+          container: true,
+          label: item.label,
+          child: ExcludeSemantics(child: content),
+        );
+      }
+      return Semantics(explicitChildNodes: true, child: content);
     }
 
     // A sheet item morphs the whole shell, so the group presents it.
@@ -2803,14 +3258,57 @@ class _ClusterItem extends StatelessWidget {
     final onTap = item is GlassBarSheetItem
         ? () => present == null ? item.onPresent(null) : present(item)
         : (onMenuTap ?? item.onTap);
+    final hasLabel = item.label != null && item.label!.isNotEmpty;
+
+    if (onLongPressStart != null) {
+      return Semantics(
+        button: true,
+        enabled: item.enabled ? null : false,
+        label: hasLabel ? item.label : null,
+        onTap: interactive ? onTap : null,
+        onLongPress: interactive ? onAccessibilityLongPress : null,
+        child: RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          gestures: interactive
+              ? <Type, GestureRecognizerFactory>{
+                  TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<
+                      TapGestureRecognizer>(
+                    () => TapGestureRecognizer(debugOwner: this),
+                    (TapGestureRecognizer instance) {
+                      instance.onTap = onTap;
+                    },
+                  ),
+                  LongPressGestureRecognizer:
+                      GestureRecognizerFactoryWithHandlers<
+                          LongPressGestureRecognizer>(
+                    () => LongPressGestureRecognizer(
+                      duration: _kBackHistoryHoldDuration,
+                      debugOwner: this,
+                    ),
+                    (LongPressGestureRecognizer instance) {
+                      instance
+                        ..onLongPressStart = onLongPressStart
+                        ..onLongPressMoveUpdate = onLongPressMoveUpdate
+                        ..onLongPressEnd = onLongPressEnd
+                        ..onLongPressCancel = onLongPressCancel;
+                    },
+                  ),
+                }
+              : const <Type, GestureRecognizerFactory>{},
+          child: hasLabel ? ExcludeSemantics(child: content) : content,
+        ),
+      );
+    }
 
     return Semantics(
       button: true,
-      label: item.label,
+      enabled: item.enabled ? null : false,
+      label: hasLabel ? item.label : null,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: interactive ? onTap : null,
-        child: content,
+        child: hasLabel ? ExcludeSemantics(child: content) : content,
       ),
     );
   }

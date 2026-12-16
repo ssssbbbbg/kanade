@@ -15,6 +15,7 @@ import '../data/data_ext.dart';
 import '../l10n/l10n_ext.dart';
 import '../library/library_controller.dart';
 import '../player/player_controller.dart';
+import '../settings/audio_settings.dart';
 import '../settings/lyric_settings.dart';
 import '../src/rust/api/types.dart';
 import 'comments_page.dart';
@@ -34,6 +35,10 @@ import 'song_actions.dart';
 import 'theme.dart';
 import 'toast.dart';
 import 'widgets.dart';
+
+part 'player_queue_panel.dart';
+part 'player_sleep_button.dart';
+part 'player_volume.dart';
 
 enum _Panel { lyrics, queue, detail }
 
@@ -362,7 +367,10 @@ class _PlayerPageState extends State<PlayerPage>
             if (!didPop) _page.animateBack(0, duration: _motion, curve: _curve);
           },
           // 下拉时整页沿着变形的路径缩回播放条，手指松开再决定关还是弹回
-          child: _gestures(narrow: !wide, child: page),
+          child: _gestures(
+            narrow: !wide,
+            child: _AutoHideCursor(child: page),
+          ),
         ),
       ),
     );
@@ -565,6 +573,65 @@ class _PlayerPageState extends State<PlayerPage>
   }
 }
 
+/// 鼠标 3 秒不动就隐藏光标，动一下或按下再显示。
+class _AutoHideCursor extends StatefulWidget {
+  const _AutoHideCursor({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_AutoHideCursor> createState() => _AutoHideCursorState();
+}
+
+class _AutoHideCursorState extends State<_AutoHideCursor> {
+  Timer? _timer;
+  bool _hidden = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _wake();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _wake() {
+    _timer?.cancel();
+    _timer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _hidden = true);
+    });
+    if (_hidden) setState(() => _hidden = false);
+  }
+
+  void _onPointer(PointerEvent e) {
+    if (e.kind == PointerDeviceKind.mouse) _wake();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerHover: _onPointer,
+      onPointerMove: _onPointer,
+      onPointerDown: _onPointer,
+      onPointerUp: _onPointer,
+      onPointerSignal: _onPointer,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.child,
+          // 盖在最上面，按钮自己的光标也会被它压住；不拦点击
+          if (_hidden)
+            const MouseRegion(cursor: SystemMouseCursors.none, opaque: false),
+        ],
+      ),
+    );
+  }
+}
+
 /// 只露出 [top] 以下的部分，[top] 用本地坐标、每次画的时候现取（要等排版完才知道）。
 class _ClipAbove extends CustomClipper<Rect> {
   _ClipAbove(this.top);
@@ -678,7 +745,7 @@ class _TitleRow extends StatelessWidget {
                   fontWeight: FontWeight.w800,
                   color: Colors.white,
                 ),
-                child: _Marquee(song.name),
+                child: Marquee(song.name),
               ),
               const SizedBox(height: 2),
               GestureDetector(
@@ -716,99 +783,6 @@ class _TitleRow extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// 文字超宽时来回滚动，两端渐隐。
-class _Marquee extends StatefulWidget {
-  const _Marquee(this.text);
-
-  final String text;
-
-  @override
-  State<_Marquee> createState() => _MarqueeState();
-}
-
-class _MarqueeState extends State<_Marquee>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this);
-  static const _gap = 48.0;
-
-  @override
-  void didUpdateWidget(_Marquee old) {
-    super.didUpdateWidget(old);
-    if (old.text != widget.text) _c.reset();
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final style = DefaultTextStyle.of(context).style;
-    return LayoutBuilder(
-      builder: (context, c) {
-        final tp = TextPainter(
-          text: TextSpan(text: widget.text, style: style),
-          maxLines: 1,
-          textDirection: Directionality.of(context),
-        )..layout();
-        final w = tp.width, h = tp.height;
-        tp.dispose();
-        if (w <= c.maxWidth) {
-          if (_c.isAnimating) _c.stop();
-          return Text(widget.text, maxLines: 1, softWrap: false);
-        }
-        // 前 3 秒停住，然后匀速滚过一整段
-        final travel = w + _gap;
-        final scroll = Duration(milliseconds: (travel / 40 * 1000).round());
-        final total = scroll + const Duration(seconds: 3);
-        if (_c.duration != total || !_c.isAnimating) {
-          _c.duration = total;
-          _c.repeat();
-        }
-        final hold = 3000 / total.inMilliseconds;
-        return ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (r) => const LinearGradient(
-            colors: [Colors.black, Colors.black, Colors.transparent],
-            stops: [0, 0.88, 1],
-          ).createShader(r),
-          child: ClipRect(
-            child: SizedBox(
-              height: h,
-              child: AnimatedBuilder(
-                animation: _c,
-                builder: (_, child) {
-                  final t = _c.value < hold
-                      ? 0.0
-                      : (_c.value - hold) / (1 - hold);
-                  return Transform.translate(
-                    offset: Offset(-t * travel, 0),
-                    child: child,
-                  );
-                },
-                child: OverflowBox(
-                  alignment: Alignment.centerLeft,
-                  maxWidth: double.infinity,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(widget.text, maxLines: 1),
-                      const SizedBox(width: _gap),
-                      Text(widget.text, maxLines: 1),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 }
@@ -952,82 +926,6 @@ class _ToggleIcon extends StatelessWidget {
             borderRadius: BorderRadius.circular(10),
           ),
           child: Icon(icon, size: 22, color: selected ? dark : Colors.white70),
-        ),
-      ),
-    );
-  }
-}
-
-/// 定时关闭：开着时图标变成柠檬绿，旁边显示剩余时间。
-class _SleepButton extends StatefulWidget {
-  const _SleepButton();
-
-  @override
-  State<_SleepButton> createState() => _SleepButtonState();
-}
-
-class _SleepButtonState extends State<_SleepButton> {
-  Timer? _tick;
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  static String _format(Duration d) {
-    final s = (d.inMilliseconds / 1000).ceil();
-    final mm = '${s ~/ 60 % 60}'.padLeft(2, '0');
-    final ss = '${s % 60}'.padLeft(2, '0');
-    return s >= 3600 ? '${s ~/ 3600}:$mm:$ss' : '$mm:$ss';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    final at = context.select<PlayerController, DateTime?>((p) => p.sleepAt);
-    // 开着时每秒刷新一次倒计时
-    if (at == null) {
-      _tick?.cancel();
-      _tick = null;
-    } else {
-      _tick ??= Timer.periodic(
-        const Duration(seconds: 1),
-        (_) => setState(() {}),
-      );
-    }
-    final left = at?.difference(DateTime.now());
-    final color = at != null ? KanadeColors.lime : Colors.white70;
-    return Tooltip(
-      message: l.sleepTimer,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => showSleepTimer(context),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 44, minHeight: 36),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.alarm_rounded, size: 22, color: color),
-              if (left != null) ...[
-                const SizedBox(width: 4),
-                Text(
-                  // 到点那一下还没停（要等这首放完，或者还没收到停下的消息）
-                  left > Duration.zero ||
-                          !context.read<PlayerController>().sleepAfterSong
-                      ? _format(left.isNegative ? Duration.zero : left)
-                      : l.sleepTimerWaitingShort,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: color,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
-            ],
-          ),
         ),
       ),
     );
@@ -1407,416 +1305,6 @@ class _ModeButton extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-IconData _volumeIcon(double volume) => volume == 0
-    ? Icons.volume_off_rounded
-    : volume < 50
-    ? Icons.volume_down_rounded
-    : Icons.volume_up_rounded;
-
-/// 音量按钮：点开时按钮本身长成一条竖着的音量条，点外面再缩回按钮。
-class _VolumeButton extends StatefulWidget {
-  const _VolumeButton();
-
-  @override
-  State<_VolumeButton> createState() => _VolumeButtonState();
-}
-
-class _VolumeButtonState extends State<_VolumeButton> {
-  bool _open = false;
-
-  void _openPanel() {
-    final box = context.findRenderObject()! as RenderBox;
-    final route = _VolumeRoute(
-      anchor: box.localToGlobal(Offset.zero) & box.size,
-      player: context.read<PlayerController>(),
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    );
-    // 展开期间按钮藏起来，看起来就是它自己变成了音量条；缩回去落地了再露出来
-    setState(() => _open = true);
-    unawaited(Navigator.of(context, rootNavigator: true).push(route));
-    unawaited(
-      route.completed.then((_) {
-        if (mounted) setState(() => _open = false);
-      }),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    final volume = context.select<PlayerController, double>((p) => p.volume);
-    return Tooltip(
-      message: l.volume,
-      child: Opacity(
-        opacity: _open ? 0 : 1,
-        child: _PressButton(
-          size: 32,
-          onTap: _openPanel,
-          child: Icon(_volumeIcon(volume), size: 24, color: Colors.white70),
-        ),
-      ),
-    );
-  }
-}
-
-class _VolumeRoute extends PopupRoute<void> {
-  _VolumeRoute({
-    required this.anchor,
-    required this.player,
-    required this.barrierLabel,
-  });
-
-  /// 音量按钮在屏幕上的位置，音量条从这里长出来、缩回这里。
-  final Rect anchor;
-  final PlayerController player;
-
-  @override
-  final String barrierLabel;
-
-  @override
-  Color? get barrierColor => null;
-
-  @override
-  bool get barrierDismissible => true;
-
-  @override
-  Duration get transitionDuration => const Duration(milliseconds: 380);
-
-  @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 260);
-
-  late final CurvedAnimation _curved = CurvedAnimation(
-    parent: animation!,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
-  );
-
-  @override
-  void dispose() {
-    _curved.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget buildPage(
-    BuildContext context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-  ) => _VolumePanel(
-    anchor: anchor,
-    player: player,
-    animation: _curved,
-    route: animation,
-  );
-}
-
-class _VolumePanel extends StatelessWidget {
-  const _VolumePanel({
-    required this.anchor,
-    required this.player,
-    required this.animation,
-    required this.route,
-  });
-
-  final Rect anchor;
-  final PlayerController player;
-
-  /// 加了曲线的进度：0 是按钮，1 是展开的音量条。
-  final Animation<double> animation;
-
-  /// 路由本身的动画，只用来判断是在展开还是在收起。
-  final Animation<double> route;
-
-  static const _width = 56.0, _height = 220.0;
-
-  void _set(double v) => unawaited(player.setVolume(v * 100));
-
-  @override
-  Widget build(BuildContext context) {
-    final screen = MediaQuery.sizeOf(context);
-    final top = MediaQuery.paddingOf(context).top;
-    final c = anchor.center;
-    // 底部那一格放图标，正好盖在按钮原来的位置上
-    final left = (c.dx - _width / 2).clamp(8.0, screen.width - _width - 8);
-    final bottom = c.dy + _width / 2;
-    final panel = Rect.fromLTRB(
-      left,
-      max(top + 8, bottom - _height),
-      left + _width,
-      bottom,
-    );
-    return Material(
-      type: MaterialType.transparency,
-      child: AnimatedBuilder(
-        animation: animation,
-        builder: (context, _) {
-          final t = animation.value;
-          final rect = Rect.lerp(anchor, panel, t)!;
-          final radius = lerpDouble(anchor.shortestSide / 2, _width / 2, t)!;
-          final content = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
-          return Stack(
-            children: [
-              Positioned.fromRect(
-                rect: rect,
-                child: IgnorePointer(
-                  // 收起途中不再接受拖动
-                  ignoring: route.status == AnimationStatus.reverse,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(radius),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 24 * t, sigmaY: 24 * t),
-                      child: ColoredBox(
-                        color: Colors.white.withValues(alpha: 0.16 * t),
-                        child: LayoutBuilder(
-                          builder: (context, box) {
-                            double at(Offset o) =>
-                                (1 - o.dy / box.maxHeight).clamp(0.0, 1.0);
-                            return Listener(
-                              onPointerSignal: (e) {
-                                if (e is PointerScrollEvent) {
-                                  _set(
-                                    (player.volume - e.scrollDelta.dy / 8) /
-                                        100,
-                                  );
-                                }
-                              },
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onVerticalDragStart: (d) =>
-                                    _set(at(d.localPosition)),
-                                onVerticalDragUpdate: (d) =>
-                                    _set(at(d.localPosition)),
-                                onTapUp: (d) => _set(at(d.localPosition)),
-                                child: ListenableBuilder(
-                                  listenable: player,
-                                  builder: (context, _) => _VolumeFill(
-                                    volume: player.volume,
-                                    content: content,
-                                    iconBox: lerpDouble(
-                                      anchor.height,
-                                      _width,
-                                      t,
-                                    )!,
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-/// 音量条里面：从下往上的填充、顶上的数值、底部的图标。图标被填充盖住时换成深色。
-class _VolumeFill extends StatelessWidget {
-  const _VolumeFill({
-    required this.volume,
-    required this.content,
-    required this.iconBox,
-  });
-
-  final double volume;
-  final double content;
-  final double iconBox;
-
-  @override
-  Widget build(BuildContext context) {
-    final v = volume / 100;
-    return LayoutBuilder(
-      builder: (context, box) {
-        final filled = v * box.maxHeight;
-        Color on(bool covered) =>
-            Color.lerp(Colors.white70, Colors.black87, covered ? content : 0)!;
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: SizedBox(
-                height: filled,
-                width: double.infinity,
-                child: ColoredBox(
-                  color: Colors.white.withValues(alpha: 0.9 * content),
-                ),
-              ),
-            ),
-            Positioned(
-              top: 12,
-              left: 0,
-              right: 0,
-              child: Opacity(
-                opacity: content,
-                child: Text(
-                  '${volume.round()}',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: on(filled > box.maxHeight - 22),
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: iconBox,
-              child: Center(
-                child: Icon(
-                  _volumeIcon(volume),
-                  size: 24,
-                  color: on(filled > iconBox / 2),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _QueuePanel extends StatefulWidget {
-  const _QueuePanel({super.key, this.onPullStart, this.onPull, this.onPullEnd});
-
-  /// 窄屏：列表已经在最顶上还往下拉时，这次拖动改成翻回主页面，跟着手指走。
-  /// [onPull] 给竖直位移，[onPullEnd] 给松手时的竖直速度。
-  final VoidCallback? onPullStart;
-  final ValueChanged<double>? onPull;
-  final ValueChanged<double>? onPullEnd;
-
-  @override
-  State<_QueuePanel> createState() => _QueuePanelState();
-}
-
-class _QueuePanelState extends State<_QueuePanel> {
-  late final ScrollController _scroll = SmoothScrollController(
-    initialScrollOffset: QueueList.initialOffset(
-      context.read<PlayerController>().index,
-    ),
-  );
-
-  /// 直接看手指，不进手势竞争：比列表的滚动手势先一步判断是不是在顶上往下拉。
-  VelocityTracker? _tracker;
-  double _moved = 0;
-  bool _decided = false;
-  bool _pulling = false;
-
-  /// 这次按在了拖动手柄上。手柄里的监听比这里的 [_onDown] 先收到按下。
-  bool _onHandle = false;
-
-  void _onDown(PointerDownEvent e) {
-    final onHandle = _onHandle;
-    _onHandle = false;
-    if (widget.onPull == null || onHandle) return;
-    _tracker = VelocityTracker.withKind(e.kind)
-      ..addPosition(e.timeStamp, e.position);
-    _moved = 0;
-    _decided = false;
-  }
-
-  void _onMove(PointerMoveEvent e) {
-    final tracker = _tracker;
-    if (tracker == null) return;
-    tracker.addPosition(e.timeStamp, e.position);
-    if (_pulling) {
-      widget.onPull!(e.delta.dy);
-      return;
-    }
-    if (_decided) return;
-    _moved += e.delta.dy;
-    // 比列表滚动的判定距离小，列表还没开始滚就决定好
-    if (_moved.abs() < 8) return;
-    _decided = true;
-    final atTop =
-        _scroll.hasClients &&
-        _scroll.position.pixels <= _scroll.position.minScrollExtent;
-    if (_moved < 0 || !atTop) return;
-    // 拉的时候列表本身不能滚，换掉滚动物理也会结束列表已经开始的那次滚动
-    setState(() => _pulling = true);
-    widget.onPullStart!();
-    widget.onPull!(_moved);
-  }
-
-  void _onUp(PointerEvent e, {required bool cancel}) {
-    final tracker = _tracker;
-    _tracker = null;
-    if (!_pulling) return;
-    setState(() => _pulling = false);
-    widget.onPullEnd!(
-      cancel || tracker == null ? 0 : tracker.getVelocity().pixelsPerSecond.dy,
-    );
-  }
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 8, 20, 12),
-          child: Text(
-            l.upNext,
-            style: const TextStyle(
-              fontSize: 19,
-              fontWeight: FontWeight.w800,
-              color: Colors.white,
-            ),
-          ),
-        ),
-        Expanded(
-          child: ShaderMask(
-            blendMode: BlendMode.dstIn,
-            shaderCallback: (r) => const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.transparent,
-                Colors.black,
-                Colors.black,
-                Colors.transparent,
-              ],
-              stops: [0, 0.04, 0.9, 1],
-            ).createShader(r),
-            child: Listener(
-              onPointerDown: _onDown,
-              onPointerMove: _onMove,
-              onPointerUp: (e) => _onUp(e, cancel: false),
-              onPointerCancel: (e) => _onUp(e, cancel: true),
-              child: QueueList(
-                controller: _scroll,
-                physics: _pulling ? const NeverScrollableScrollPhysics() : null,
-                color: Colors.white,
-                dragTint: const Color(0x59303030),
-                // 在手柄上按下是要拖动排序，不当成往下拉翻回主页面
-                onHandleDown: () => _onHandle = true,
-              ),
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

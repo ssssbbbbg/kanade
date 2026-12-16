@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,7 @@ import '../../desktop/desktop_settings.dart';
 import '../../download/download_controller.dart';
 import '../../l10n/l10n_ext.dart';
 import '../../player/player_controller.dart';
+import '../../settings/audio_settings.dart';
 import '../../settings/locale_controller.dart';
 import '../../settings/lyric_settings.dart';
 import '../../settings/lyrics_window_settings.dart';
@@ -23,7 +25,7 @@ import '../equalizer_page.dart';
 import '../foryou_settings_page.dart';
 import '../color_picker_dialog.dart';
 import '../download_actions.dart';
-import '../glass_dropdown.dart';
+import '../glass.dart';
 import '../kanade_dialog.dart';
 import '../lyric_options_sheet.dart';
 import '../smooth_scroll.dart';
@@ -74,6 +76,7 @@ class _SettingsPageState extends State<SettingsPage> {
   var _order = <GlobalKey>[];
   var _current = 0;
   var _wide = false;
+  var _builtWide = false;
 
   /// 点左边分类后正在滚过去。
   var _jumping = false;
@@ -205,22 +208,28 @@ class _SettingsPageState extends State<SettingsPage> {
 
     return Scaffold(
       appBar: AppBar(title: Text(l.settings)),
-      body: GlassDropdown.backdrop(
+      // 下拉菜单在 OverlayPortal 里继承这里：采样共享纹理直接画进窗口的玻璃，
+      // Windows 上第一次打开要现编几个 GL 程序，卡 400ms 以上
+      body: KanadeGlass.liveBackdrop(
         child: LayoutBuilder(
           builder: (context, constraints) {
             _wide = constraints.maxWidth >= _wideWidth;
+            if (_wide) _builtWide = true;
+            // 窄屏不用跟着高亮分类，用懒加载列表：进页面那一帧只排看得见的几类，
+            // 一次排完整页要几十毫秒，转场开头会顿一下。排过的留着，滚回来不用重新读数据。
             if (!_wide) {
-              return SingleChildScrollView(
+              return ListView(
                 controller: _scroll,
+                // 宽屏缩成窄屏时各类都已经建好，全接过来，不然看不见的那些会被丢掉重建
+                scrollCacheExtent: _builtWide
+                    ? const ScrollCacheExtent.pixels(100000)
+                    : null,
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var i = 0; i < sections.length; i++)
-                      group(i, wide: false),
-                    const BottomSpacer(),
-                  ],
-                ),
+                children: [
+                  for (var i = 0; i < sections.length; i++)
+                    _KeepAlive(child: group(i, wide: false)),
+                  const BottomSpacer(),
+                ],
               );
             }
             return Row(
@@ -288,5 +297,26 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       ),
     );
+  }
+}
+
+class _KeepAlive extends StatefulWidget {
+  const _KeepAlive({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeepAlive> createState() => _KeepAliveState();
+}
+
+class _KeepAliveState extends State<_KeepAlive>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }

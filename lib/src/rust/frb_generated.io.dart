@@ -217,6 +217,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<Quality> dco_decode_list_quality(dynamic raw);
+
+  @protected
   List<QualityOption> dco_decode_list_quality_option(dynamic raw);
 
   @protected
@@ -296,9 +299,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChorusRange? dco_decode_opt_box_autoadd_chorus_range(dynamic raw);
-
-  @protected
-  DownloadItem? dco_decode_opt_box_autoadd_download_item(dynamic raw);
 
   @protected
   PlaylistBrief? dco_decode_opt_box_autoadd_playlist_brief(dynamic raw);
@@ -662,6 +662,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<Quality> sse_decode_list_quality(SseDeserializer deserializer);
+
+  @protected
   List<QualityOption> sse_decode_list_quality_option(
     SseDeserializer deserializer,
   );
@@ -753,11 +756,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChorusRange? sse_decode_opt_box_autoadd_chorus_range(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  DownloadItem? sse_decode_opt_box_autoadd_download_item(
     SseDeserializer deserializer,
   );
 
@@ -1195,6 +1193,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_quality(List<Quality> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_quality_option(
     List<QualityOption> self,
     SseSerializer serializer,
@@ -1314,12 +1315,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_chorus_range(
     ChorusRange? self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_opt_box_autoadd_download_item(
-    DownloadItem? self,
     SseSerializer serializer,
   );
 

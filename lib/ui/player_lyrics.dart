@@ -1,4 +1,5 @@
-import 'dart:math' show max, min;
+import 'dart:io' show Platform;
+import 'dart:math' show max, min, pi, sin;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -11,6 +12,7 @@ import '../l10n/l10n_ext.dart';
 import '../player/player_controller.dart';
 import '../settings/lyric_settings.dart';
 import '../src/rust/api/types.dart';
+import 'smooth_scroll.dart';
 
 /// Apple Music 式歌词：大号粗体，当前行从左到右逐渐点亮，
 /// 离当前行越远越暗越模糊。用户手动滚动时调亮歌词并取消模糊，3 秒后恢复自动跟随。
@@ -34,7 +36,7 @@ const _staggerSteps = 8;
 
 class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
   late final PlayerController _player = context.read<PlayerController>();
-  final _scroll = ScrollController();
+  final _scroll = SmoothScrollController();
   List<GlobalKey> _keys = [];
   Lyric? _lyric;
   int _current = -1;
@@ -118,6 +120,7 @@ class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
   }
 
   (double, FontWeight, bool)? _font;
+  Size? _size;
 
   void _anchorOneFrame() {
     _anchoring = true;
@@ -208,13 +211,15 @@ class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
     final dt = min((now - _lastTick).inMicroseconds / 1e6, 1 / 30);
     _lastTick = now;
     var moving = false;
+    // 滑动中的行按小数像素画（见 _RenderLyricBlur.paint），剩不到 0.05 个物理像素才收到 0，看不出来
+    final px = View.of(context).devicePixelRatio;
     for (var j = 0; j < _off.length; j++) {
       if (_off[j] == 0 && _vel[j] == 0) continue;
       moving = true;
       if (now < _startAt[j]) continue;
       _vel[j] += (-_omega * _omega * _off[j] - 2 * _omega * _vel[j]) * dt;
       _off[j] += _vel[j] * dt;
-      if (_off[j].abs() < 0.3 && _vel[j].abs() < 6) {
+      if (_off[j].abs() * px < 0.05 && _vel[j].abs() * px < 3) {
         _off[j] = 0;
         _vel[j] = 0;
       }
@@ -314,67 +319,75 @@ class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
         ).createShader(r),
         blendMode: BlendMode.dstIn,
         child: LayoutBuilder(
-          builder: (context, c) => ScrollConfiguration(
-            behavior: noScrollbar,
-            child: SingleChildScrollView(
-              controller: _scroll,
-              padding: EdgeInsets.fromLTRB(
-                12,
-                c.maxHeight * 0.3,
-                12,
-                c.maxHeight * 0.6,
-              ),
-              child: _KeepAnchor(
-                anchor: _current >= 0 && _current < _keys.length
-                    ? _keys[_current]
-                    : null,
-                scroll: _scroll,
-                active: () => _anchoring,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final (i, line) in lyric.lines.indexed)
-                      // key 挂在平移外面：找当前行位置时不算还没滑完的那段
-                      KeyedSubtree(
-                        key: _keys[i],
-                        child: AnimatedBuilder(
-                          animation: _waveTick,
-                          builder: (_, child) => Transform.translate(
-                            offset: Offset(0, _offset(i)),
-                            child: child,
-                          ),
-                          child: _Line(
-                            line: line,
-                            nextMs: i + 1 < lyric.lines.length
-                                ? lyric.lines[i + 1].timeMs
-                                : null,
-                            distance: _current < 0
-                                ? i + 1
-                                : (i - _current).abs(),
-                            active: i == _current,
-                            romaji: _romajiShown,
-                            translation: _transShown,
-                            wordByWord: wordByWord,
-                            centered: centered,
-                            free: _free,
-                            blur: blur ? _blur : kAlwaysDismissedAnimation,
-                            // 上一波还没滑完又换句：大小明暗也直接接着变，不再停下来等
-                            delay: _free.value || _waveTicker.isActive
-                                ? Duration.zero
-                                : _stagger * _step(i),
-                            style: big,
-                            onTap: () {
-                              _userScrolledAt = DateTime(0);
-                              _player.seek(Duration(milliseconds: line.timeMs));
-                            },
+          builder: (context, c) {
+            // 窗口大小一变上面各行折行跟着变，当前行按在原地，不先跑开再等换句时回正
+            if (_size != null && _size != c.biggest) _anchorOneFrame();
+            _size = c.biggest;
+            return ScrollConfiguration(
+              behavior: noScrollbar,
+              child: SingleChildScrollView(
+                controller: _scroll,
+                padding: EdgeInsets.fromLTRB(
+                  12,
+                  c.maxHeight * 0.3,
+                  12,
+                  c.maxHeight * 0.6,
+                ),
+                child: _KeepAnchor(
+                  anchor: _current >= 0 && _current < _keys.length
+                      ? _keys[_current]
+                      : null,
+                  scroll: _scroll,
+                  active: () => _anchoring,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final (i, line) in lyric.lines.indexed)
+                        // key 挂在平移外面：找当前行位置时不算还没滑完的那段
+                        KeyedSubtree(
+                          key: _keys[i],
+                          child: AnimatedBuilder(
+                            animation: _waveTick,
+                            builder: (_, child) => Transform.translate(
+                              offset: Offset(0, _offset(i)),
+                              child: child,
+                            ),
+                            child: _Line(
+                              line: line,
+                              nextMs: i + 1 < lyric.lines.length
+                                  ? lyric.lines[i + 1].timeMs
+                                  : null,
+                              distance: _current < 0
+                                  ? i + 1
+                                  : (i - _current).abs(),
+                              active: i == _current,
+                              wave: () => _offset(i),
+                              romaji: _romajiShown,
+                              translation: _transShown,
+                              wordByWord: wordByWord,
+                              centered: centered,
+                              free: _free,
+                              blur: blur ? _blur : kAlwaysDismissedAnimation,
+                              // 上一波还没滑完又换句：大小明暗也直接接着变，不再停下来等
+                              delay: _free.value || _waveTicker.isActive
+                                  ? Duration.zero
+                                  : _stagger * _step(i),
+                              style: big,
+                              onTap: () {
+                                _userScrolledAt = DateTime(0);
+                                _player.seek(
+                                  Duration(milliseconds: line.timeMs),
+                                );
+                              },
+                            ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
@@ -485,11 +498,15 @@ class _LyricBlur extends SingleChildRenderObjectWidget {
     required this.strength,
     required this.scale,
     required this.scaling,
+    required this.wave,
     required this.centered,
     super.child,
   });
 
   final bool active;
+
+  /// 这一行离新位置还差多少，见 [_Line.wave]。
+  final ValueGetter<double> wave;
 
   /// 1 是正常模糊，0 是完全不糊（手动滚动时）。
   final Animation<double> strength;
@@ -497,7 +514,7 @@ class _LyricBlur extends SingleChildRenderObjectWidget {
   /// 这一行眼下的大小，左对齐时以左边中点为准，居中时以中间略偏上为准。
   final double scale;
 
-  /// 大小还在变：按图片缩放；停稳了直接按这个大小画字。
+  /// 按图片缩放、模糊；false 时直接画字，只用于停稳的当前句（原大小、不糊），见 [_Line]。
   final bool scaling;
   final bool centered;
 
@@ -507,6 +524,7 @@ class _LyricBlur extends SingleChildRenderObjectWidget {
     strength,
     scale,
     scaling,
+    wave,
     centered,
     MediaQuery.devicePixelRatioOf(context),
   );
@@ -518,6 +536,7 @@ class _LyricBlur extends SingleChildRenderObjectWidget {
       ..strength = strength
       ..scale = scale
       ..scaling = scaling
+      ..wave = wave
       ..centered = centered
       ..pixelRatio = MediaQuery.devicePixelRatioOf(context);
   }
@@ -529,9 +548,20 @@ class _RenderLyricBlur extends RenderProxyBox {
     this._strength,
     this._scale,
     this._scaling,
+    this.wave,
     this._centered,
     this._pixelRatio,
   );
+
+  /// 滑动时外面的平移每帧都会让这一行重画，到时候读最新的值，换了也不用另外重画
+  ValueGetter<double> wave;
+
+  double _pixelRatio;
+  set pixelRatio(double value) {
+    if (_pixelRatio == value) return;
+    _pixelRatio = value;
+    markNeedsPaint();
+  }
 
   bool _centered;
   set centered(bool value) {
@@ -567,13 +597,6 @@ class _RenderLyricBlur extends RenderProxyBox {
   }
 
   final _transformLayer = LayerHandle<TransformLayer>();
-
-  double _pixelRatio;
-  set pixelRatio(double value) {
-    if (_pixelRatio == value) return;
-    _pixelRatio = value;
-    markNeedsPaint();
-  }
 
   bool _active;
   set active(bool value) {
@@ -625,30 +648,39 @@ class _RenderLyricBlur extends RenderProxyBox {
     if (height == 0) return 0;
     final y = localToGlobal(size.center(Offset.zero), ancestor: viewport).dy;
     if (y + size.height / 2 <= 0 || y - size.height / 2 >= height) return 0;
-    // 当前行停在离顶 30% 的地方，从它往外逐渐变糊。
-    // 往上：8% 高度以内不糊，到顶边最糊。往下留得宽一些：16% 以内不糊，到底边才最糊。
+    // 当前行停在离顶 30% 的地方，从它往外逐渐变糊，紧挨着的上一句下一句也带一点。
+    // 往上糊得快，到离顶 8% 最糊；往下慢一些，到离顶 84% 才最糊。
     final away = y - height * 0.3;
-    final t = away < 0
-        ? (-away - height * 0.08) / (height * 0.22)
-        : (away - height * 0.16) / (height * 0.54);
+    final t = away < 0 ? -away / (height * 0.22) : away / (height * 0.54);
     return (t.clamp(0.0, 1.0) * _strength.value * _maxSteps).round();
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final steps = _blurSteps();
-    if (_scaling) {
-      // 大小还在变：缩放和模糊合成一个滤镜，先糊再缩，和停稳以后的画法是同一个顺序。
-      // 写成先缩再糊的话，手机上实际出来的还是先糊再缩，比停稳时弱一截：
-      // 动画一开始模糊突然变弱，结束时又跳回来。
+    // 这一行停下的位置对齐到整数物理像素。不对齐的话，按图片画时字落在小数像素上，
+    // 直接画字时又落到整像素上：当前句停稳换画法那一下会挪 1 像素。
+    // 只对齐终点、整段滑动都补同样的量，滑动中还是按小数像素走：按整像素走的话最后几个像素一格一格地挪，看着发僵
+    final shift = wave();
+    final rest = (localToGlobal(Offset.zero) - Offset(0, shift)) * _pixelRatio;
+    offset +=
+        Offset(
+          rest.dx.roundToDouble() - rest.dx,
+          rest.dy.roundToDouble() - rest.dy,
+        ) /
+        _pixelRatio;
+    // 滑动中的当前句也按图片画：直接画字会落到整像素上
+    if (_scaling || shift != 0) {
+      // 缩放和模糊合成一个滤镜，先糊再缩。写成先缩再糊的话，手机上实际出来的还是先糊再缩，模糊对不上写的强度
+      final steps = _blurSteps();
       _transformLayer.layer = null;
+      // 图层本身停在终点，还没滑完的那段也放进滤镜里挪：Windows 上图层的位置会取整，滤镜里的才按小数像素插值
       final resize = ui.ImageFilter.matrix(
-        _matrix.storage,
+        (Matrix4.translationValues(0, shift, 0)..multiply(_matrix)).storage,
         filterQuality: FilterQuality.medium,
       );
       final layer = _filterLayer.layer ??= ImageFilterLayer();
       layer
-        ..offset = offset
+        ..offset = offset - Offset(0, shift)
         ..imageFilter = steps == 0
             ? resize
             : ui.ImageFilter.compose(outer: resize, inner: _filter(steps));
@@ -660,37 +692,13 @@ class _RenderLyricBlur extends RenderProxyBox {
       );
       return;
     }
-    // 停稳了：外面按这个大小缩放，里面直接画字，要糊的再套一层模糊
+    // 停稳的当前句：直接画字
+    _filterLayer.layer = null;
     _transformLayer.layer = context.pushTransform(
       needsCompositing,
       offset,
       _matrix,
-      (context, offset) {
-        if (steps == 0) {
-          _filterLayer.layer = null;
-          super.paint(context, offset);
-          return;
-        }
-        // 对齐到整数物理像素：模糊比较强时，位置差不到一个像素糊出来的结果也会不一样，滑动时会跟着抖
-        final origin =
-            (localToGlobal(Offset.zero) + _origin * (1 - _scale)) * _pixelRatio;
-        final snap =
-            Offset(
-              origin.dx.roundToDouble() - origin.dx,
-              origin.dy.roundToDouble() - origin.dy,
-            ) /
-            (_pixelRatio * _scale);
-        final layer = _filterLayer.layer ??= ImageFilterLayer();
-        layer
-          ..offset = offset + snap
-          ..imageFilter = _filter(steps);
-        context.pushLayer(
-          layer,
-          super.paint,
-          Offset.zero,
-          childPaintBounds: paintBounds,
-        );
-      },
+      super.paint,
       oldLayer: _transformLayer.layer,
     );
   }
@@ -719,8 +727,8 @@ class _RenderLyricBlur extends RenderProxyBox {
 }
 
 /// 一句歌词：当前句最大最亮，往外一级比一级小、一级比一级暗。
-/// 大小变化时整行当成图片缩放，不在每个中间尺寸重新画字（那样中日文字多时显存会暴涨）；
-/// 停稳以后按最终大小直接画，字是清楚的。最终大小只有几档，字形缓存不会越积越多。
+/// 缩小的行一直当成图片缩放，不在每个中间尺寸重新画字（那样中日文字多时显存会暴涨）；
+/// 停稳的当前句按原大小直接画。
 /// 明暗用透明度图层调，字本身一直是白色：改文字颜色会让这一行重新排版，
 /// 开始手动滚动时全部歌词一起变亮，每帧重排上百行就会卡。
 class _Line extends StatelessWidget {
@@ -729,6 +737,7 @@ class _Line extends StatelessWidget {
     required this.nextMs,
     required this.distance,
     required this.active,
+    required this.wave,
     required this.romaji,
     required this.translation,
     required this.wordByWord,
@@ -744,6 +753,9 @@ class _Line extends StatelessWidget {
   final int? nextMs;
   final int distance;
   final bool active;
+
+  /// 这一行眼下离新位置还差多少（外面的平移），滑完是 0。
+  final ValueGetter<double> wave;
 
   /// 罗马音、翻译显示到几成，见 [_Reveal]。
   final Animation<double> romaji;
@@ -799,21 +811,33 @@ class _Line extends StatelessWidget {
             active: active,
             strength: blur,
             scale: s,
-            // 还在变的时候按图片缩放，停稳了直接按这个大小画字
-            scaling: (s - scale).abs() > 0.001,
+            // 只有停稳的当前句直接画字，其余一直按图片缩放：两种画法缩小后落的像素差零点几到一个多像素，
+            // 停稳那一刻一换，字就往上或往旁边挪一下。当前句要等完全到 1 才换，差一点点（0.999）时直接画字也会偏 1 像素
+            scaling: !active || s != scale,
+            wave: wave,
             centered: centered,
             // 每行的内容单独一层：滑动、缩放、模糊都只动图层，当前行逐帧点亮也只重画它自己
-            child: RepaintBoundary(child: child),
+            child: RepaintBoundary(
+              // Windows 上手动滚动时，内容窄的行（“男：”这种）会被引擎当成在屏幕外整行跳过不画。
+              // 垫一层几乎透明的整行底色，让每行的内容范围都和行一样宽
+              child: Platform.isWindows
+                  ? DecoratedBox(
+                      decoration: const BoxDecoration(color: Color(0x01000000)),
+                      child: child,
+                    )
+                  : child,
+            ),
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             child: empty
-                ? (active
-                      ? _InterludeDots(
-                          size: style.fontSize! * 0.35,
-                          centered: centered,
-                        )
-                      : SizedBox(height: style.fontSize! * 0.4))
+                ? _InterludeDots(
+                    active: active,
+                    startMs: line.timeMs,
+                    nextMs: nextMs,
+                    size: style.fontSize! * 0.35,
+                    centered: centered,
+                  )
                 : ValueListenableBuilder(
                     valueListenable: free,
                     builder: (_, free, child) => TweenAnimationBuilder<double>(
@@ -903,8 +927,57 @@ class _Sweep extends StatefulWidget {
   State<_Sweep> createState() => _SweepState();
 }
 
-class _SweepState extends State<_Sweep> {
+class _SweepState extends State<_Sweep> with SingleTickerProviderStateMixin {
   _SweepText? _text;
+
+  // 播放器几十毫秒才报一次进度。两次之间按经过的时间往前推，
+  // 每个字到点就亮，唱完的句子在换句前已经全亮，换句时不会一下变白
+  late final PlayerController _player = context.read<PlayerController>();
+  late final Ticker _ticker = createTicker((_) => _advance());
+  final _clock = Stopwatch()..start();
+  final _ms = ValueNotifier<double>(0);
+  Duration? _reported;
+  int _reportedAt = 0;
+
+  /// [_ms] 比它所依据的那次进度多推了多少毫秒。
+  int _lead = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _player.position.addListener(_advance);
+    _player.addListener(_onPlaying);
+    _onPlaying();
+    _advance();
+  }
+
+  // 和 LyricsFeed 一样：缓冲、加载时进度不走；暂停淡出时 playing 已是 false，进度还在走
+  bool get _moving =>
+      _player.advancing && !_player.buffering && !_player.loading;
+
+  void _onPlaying() {
+    final moving = _moving;
+    if (moving == _ticker.isActive) return;
+    // 停着的那段时间不能算进往前推的量，否则一恢复就跳出去一截
+    _reportedAt = _clock.elapsedMilliseconds;
+    moving ? _ticker.start() : _ticker.stop();
+  }
+
+  void _advance() {
+    final pos = _player.position.value;
+    if (pos != _reported) {
+      _reported = pos;
+      _reportedAt = _clock.elapsedMilliseconds;
+    }
+    final ahead = _ticker.isActive
+        ? min(_clock.elapsedMilliseconds - _reportedAt, 300)
+        : 0;
+    final ms = (pos.inMilliseconds + ahead).toDouble();
+    // 推过头后播放器报回来的会小一点，少得不超过推过的量就不往回退；再多是拖了进度条，要跟过去
+    if (ms < _ms.value && _ms.value - ms <= _lead) return;
+    _lead = ahead;
+    _ms.value = ms;
+  }
 
   /// 文字、字体和宽度不变就沿用上次的排版，播放进度变化时只重画。
   _SweepText _layout(
@@ -939,13 +1012,16 @@ class _SweepState extends State<_Sweep> {
 
   @override
   void dispose() {
+    _player.position.removeListener(_advance);
+    _player.removeListener(_onPlaying);
+    _ticker.dispose();
+    _ms.dispose();
     _text?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final player = context.read<PlayerController>();
     final line = widget.line;
     final words = widget.words;
     // 行间隔太长（间奏）时只按 6 秒算，避免长时间半亮
@@ -953,9 +1029,9 @@ class _SweepState extends State<_Sweep> {
       800,
       6000,
     );
-    double progress(Duration pos) => words.isEmpty
-        ? ((pos.inMilliseconds - line.timeMs) / span).clamp(0.0, 1.0)
-        : _sungChars(words, pos.inMilliseconds);
+    double progress(double ms) => words.isEmpty
+        ? ((ms - line.timeMs) / span).clamp(0.0, 1.0)
+        : _sungChars(words, ms);
     // 自己排版不会自动带上主题字体、字号缩放和语言（中文标点选哪套字体），要和旁边用 Text 的行一致
     final style = DefaultTextStyle.of(context).style.merge(widget.style);
     final scaler = MediaQuery.textScalerOf(context);
@@ -967,13 +1043,13 @@ class _SweepState extends State<_Sweep> {
         return Semantics(
           label: line.text,
           child: ValueListenableBuilder(
-            valueListenable: player.position,
-            builder: (_, pos, _) => TweenAnimationBuilder<double>(
-              tween: Tween(end: progress(pos)),
-              duration: const Duration(milliseconds: 250),
-              builder: (_, v, _) => CustomPaint(
-                size: Size(text.lit.width, text.lit.height),
-                painter: _SweepPainter(text, v, byChars: words.isNotEmpty),
+            valueListenable: _ms,
+            builder: (_, ms, _) => CustomPaint(
+              size: Size(text.lit.width, text.lit.height),
+              painter: _SweepPainter(
+                text,
+                progress(ms),
+                byChars: words.isNotEmpty,
               ),
             ),
           ),
@@ -995,19 +1071,20 @@ class _SweepText {
     this.centered,
   ) {
     // 居中时占满整宽，每行在里面居中，和旁边居中的 Text 位置一致
-    TextPainter painter(Color color) => TextPainter(
-      text: TextSpan(
-        text: text,
-        style: style.copyWith(color: color),
-      ),
+    TextPainter painter(InlineSpan span) => TextPainter(
+      text: span,
       textAlign: centered ? TextAlign.center : TextAlign.start,
       textDirection: TextDirection.ltr,
       textScaler: scaler,
       locale: locale,
       textHeightBehavior: heights,
     )..layout(minWidth: centered ? width : 0, maxWidth: width);
-    lit = painter(Colors.white);
-    dim = painter(const Color(0x88FFFFFF));
+    lit = painter(
+      TextSpan(
+        text: text,
+        style: style.copyWith(color: Colors.white),
+      ),
+    );
 
     final metrics = lit.computeLineMetrics();
     final ranges = <TextRange>[];
@@ -1034,6 +1111,26 @@ class _SweepText {
       ));
       done += chars[i];
     }
+    // 每行单独一份，只有这一行的字是白的：按行盖遮罩时，切不到上下行伸过来的笔画（比如 y 的尾巴）
+    for (final l in lines) {
+      rowText.add(
+        lines.length == 1
+            ? lit
+            : painter(
+                TextSpan(
+                  style: style.copyWith(color: Colors.transparent),
+                  children: [
+                    TextSpan(text: text.substring(0, l.start)),
+                    TextSpan(
+                      text: text.substring(l.start, l.end),
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                    TextSpan(text: text.substring(l.end)),
+                  ],
+                ),
+              ),
+      );
+    }
   }
 
   final String text;
@@ -1044,8 +1141,10 @@ class _SweepText {
   final double width;
   final bool centered;
   late final TextPainter lit;
-  late final TextPainter dim;
   final lines = <({Rect row, double from, double to, int start, int end})>[];
+
+  /// 和 [lines] 一一对应，见构造里的说明。
+  final rowText = <TextPainter>[];
 
   /// 第 [i] 行亮到哪（0~1，按行宽）。[byChars] 时 [v] 是唱到第几个字，否则是整句的进度。
   double rowProgress(int i, double v, bool byChars) {
@@ -1072,11 +1171,14 @@ class _SweepText {
 
   void dispose() {
     lit.dispose();
-    dim.dispose();
+    for (final p in rowText) {
+      if (p != lit) p.dispose();
+    }
   }
 }
 
-/// 先画暗的整句，再把亮的一份按行盖上去：亮完的行整行露出，正在亮的行露到进度位置并带一段渐变，后面的行不露。
+/// 按行画：亮完的行整行亮，没轮到的行整行暗，正在亮的行亮到进度位置并带一段渐变，后面是暗的。
+/// 亮的地方底下不垫暗字：两份叠着画，笔画边缘半透明的像素会叠得更实，字看着发硬、有锯齿。
 class _SweepPainter extends CustomPainter {
   _SweepPainter(this.text, this.progress, {required this.byChars});
 
@@ -1084,47 +1186,57 @@ class _SweepPainter extends CustomPainter {
   final double progress;
   final bool byChars;
 
+  static final _dim = Paint()..color = const Color(0x88FFFFFF);
+
   @override
   void paint(Canvas canvas, Size size) {
-    text.dim.paint(canvas, Offset.zero);
     // 字形会伸出行框一点，四周多留些
     final bounds = (Offset.zero & size).inflate(12);
-    canvas.saveLayer(bounds, Paint());
-    text.lit.paint(canvas, Offset.zero);
-    final lines = text.lines;
-    for (final (i, l) in lines.indexed) {
+    for (final (i, l) in text.lines.indexed) {
+      final row = text.rowText[i];
       final p = text.rowProgress(i, progress, byChars);
-      if (p >= 1) continue;
+      if (p >= 1) {
+        row.paint(canvas, Offset.zero);
+        continue;
+      }
+      canvas.saveLayer(bounds, _dim);
+      row.paint(canvas, Offset.zero);
+      if (p <= 0) {
+        canvas.restore();
+        continue;
+      }
       // 逐字时渐变只拖半个字宽，不然还没唱的下一两个字也跟着亮
       final feather = byChars
           ? min(0.15, (text.style.fontSize ?? 14) * 0.5 / max(l.row.width, 1))
           : 0.15;
-      // 每行的遮罩上下接起来铺满，第一行往上、最后一行往下延伸到边
-      final rect = Rect.fromLTRB(
-        bounds.left,
-        i == 0 ? bounds.top : l.row.top,
-        bounds.right,
-        i == lines.length - 1 ? bounds.bottom : l.row.bottom,
+      final shader = ui.Gradient.linear(
+        Offset(l.row.left, 0),
+        Offset(l.row.right, 0),
+        const [
+          Colors.black,
+          Colors.black,
+          Colors.transparent,
+          Colors.transparent,
+        ],
+        [0, p, min(p + feather, 1), 1],
       );
-      final mask = Paint()..blendMode = BlendMode.dstIn;
-      if (p > 0) {
-        mask.shader = ui.Gradient.linear(
-          Offset(l.row.left, 0),
-          Offset(l.row.right, 0),
-          const [
-            Colors.black,
-            Colors.black,
-            Colors.transparent,
-            Colors.transparent,
-          ],
-          [0, p, min(p + feather, 1), 1],
-        );
-      } else {
-        mask.color = Colors.transparent;
-      }
-      canvas.drawRect(rect, mask);
+      canvas.drawRect(
+        bounds,
+        Paint()
+          ..blendMode = BlendMode.dstOut
+          ..shader = shader,
+      );
+      canvas.restore();
+      canvas.saveLayer(bounds, Paint());
+      row.paint(canvas, Offset.zero);
+      canvas.drawRect(
+        bounds,
+        Paint()
+          ..blendMode = BlendMode.dstIn
+          ..shader = shader,
+      );
+      canvas.restore();
     }
-    canvas.restore();
   }
 
   @override
@@ -1133,7 +1245,7 @@ class _SweepPainter extends CustomPainter {
 }
 
 /// 唱到第几个字，可以是小数：唱完的字全算上，正在唱的按时间算一部分。
-double _sungChars(List<LyricWord> words, int ms) {
+double _sungChars(List<LyricWord> words, double ms) {
   var chars = 0.0;
   for (final w in words) {
     if (ms < w.startMs) break;
@@ -1147,10 +1259,20 @@ double _sungChars(List<LyricWord> words, int ms) {
   return chars;
 }
 
-/// 间奏时的三个呼吸圆点。
+/// 间奏的三个点：不管是不是当前句都占一样高，换句时下面的歌词不会被顶开。
+/// 当前句时随间奏进度一个一个亮起，快到下一句时收起。
 class _InterludeDots extends StatefulWidget {
-  const _InterludeDots({required this.size, required this.centered});
+  const _InterludeDots({
+    required this.active,
+    required this.startMs,
+    required this.nextMs,
+    required this.size,
+    required this.centered,
+  });
 
+  final bool active;
+  final int startMs;
+  final int? nextMs;
   final double size;
   final bool centered;
 
@@ -1160,51 +1282,88 @@ class _InterludeDots extends StatefulWidget {
 
 class _InterludeDotsState extends State<_InterludeDots>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
+  static const _fadeMs = 400;
+
+  /// 轻微的一起呼吸，间奏很长时点也不是死的。
+  late final AnimationController _breath = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 1600),
-  )..repeat();
+    duration: const Duration(milliseconds: 2400),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.active) _breath.repeat();
+  }
+
+  @override
+  void didUpdateWidget(_InterludeDots old) {
+    super.didUpdateWidget(old);
+    if (widget.active == old.active) return;
+    widget.active ? _breath.repeat() : _breath.stop();
+  }
 
   @override
   void dispose() {
-    _c.dispose();
+    _breath.dispose();
     super.dispose();
+  }
+
+  Widget _dots(double ms) {
+    final span = max(
+      (widget.nextMs ?? widget.startMs + 5000) - widget.startMs,
+      1,
+    );
+    final elapsed = ms - widget.startMs;
+    final appear = Curves.easeOut.transform(
+      min(elapsed / _fadeMs, (span - elapsed) / _fadeMs).clamp(0.0, 1.0),
+    );
+    // 收起之前三个点都亮满
+    final lit = elapsed / max(span - _fadeMs, 1) * 3;
+    final breath = 1 + 0.06 * sin(_breath.value * 2 * pi);
+    return Row(
+      mainAxisAlignment: widget.centered
+          ? MainAxisAlignment.center
+          : MainAxisAlignment.start,
+      children: [
+        for (var i = 0; i < 3; i++)
+          Padding(
+            padding: EdgeInsets.only(left: i > 0 ? widget.size * 0.6 : 0),
+            child: Transform.scale(
+              scale: appear * breath * (0.85 + 0.15 * (lit - i).clamp(0, 1)),
+              child: Container(
+                width: widget.size,
+                height: widget.size,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(
+                    alpha: 0.3 + 0.7 * (lit - i).clamp(0, 1),
+                  ),
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       height: widget.size * 2.4,
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (_, _) => Row(
-          mainAxisAlignment: widget.centered
-              ? MainAxisAlignment.center
-              : MainAxisAlignment.start,
-          children: [
-            for (var i = 0; i < 3; i++)
-              Padding(
-                padding: EdgeInsets.only(left: i > 0 ? widget.size * 0.6 : 0),
-                child: Transform.scale(
-                  scale:
-                      0.7 +
-                      0.5 *
-                          Curves.easeInOut.transform(
-                            ((_c.value * 3 - i) % 3 / 3 - 0.5).abs() * 2,
-                          ),
-                  child: Container(
-                    width: widget.size,
-                    height: widget.size,
-                    decoration: const BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
+      child: widget.active
+          ? ValueListenableBuilder(
+              valueListenable: context.read<PlayerController>().position,
+              builder: (_, pos, _) => TweenAnimationBuilder<double>(
+                tween: Tween(end: pos.inMilliseconds.toDouble()),
+                duration: const Duration(milliseconds: 250),
+                builder: (_, ms, _) => AnimatedBuilder(
+                  animation: _breath,
+                  builder: (_, _) => _dots(ms),
                 ),
               ),
-          ],
-        ),
-      ),
+            )
+          : null,
     );
   }
 }

@@ -54,6 +54,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get retry => 'Retry';
 
   @override
+  String get retrying => 'Retrying…';
+
+  @override
   String get loading => 'Loading';
 
   @override
@@ -81,6 +84,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get radioRadar => 'Discovery mode';
+
+  @override
+  String get radioGuessYouLikeHint => 'Endless picks for your taste';
+
+  @override
+  String get radioRadarHint => 'One song after another';
 
   @override
   String radioFailed(String error) {
@@ -316,6 +325,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get logout => 'Log out';
+
+  @override
+  String get myProfile => 'Profile';
 
   @override
   String get notLoggedIn => 'Not logged in';
@@ -789,6 +801,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get smartShuffleHint => 'Shuffle picks songs based on how you listen';
 
   @override
+  String get recommendInLiked => 'Mix in recommendations';
+
+  @override
+  String get recommendInLikedHint =>
+      'Mixes in a song or two you might like while playing Liked songs';
+
+  @override
+  String get recommendedSong => 'Recommended';
+
+  @override
   String get floatOutput => '32-bit float output';
 
   @override
@@ -919,6 +941,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get myPlaylists => 'My playlists';
 
   @override
+  String mineStats(int playlists, int liked) {
+    String _temp0 = intl.Intl.pluralLogic(
+      playlists,
+      locale: localeName,
+      other: '$playlists playlists',
+      one: '1 playlist',
+    );
+    return '$_temp0 · $liked liked';
+  }
+
+  @override
   String get playlistsCreated => 'Created';
 
   @override
@@ -938,6 +971,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deletePlaylist => 'Delete playlist';
+
+  @override
+  String get favPlaylist => 'Save';
+
+  @override
+  String get unfavPlaylist => 'Unsave';
+
+  @override
+  String get playlistFaved => 'Playlist saved';
+
+  @override
+  String get playlistUnfaved => 'Playlist removed from saved';
 
   @override
   String get delete => 'Delete';
@@ -1128,6 +1173,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get showLess => 'Less';
+
+  @override
+  String get showPicture => 'Show image';
+
+  @override
+  String get hidePicture => 'Hide image';
 
   @override
   String durationHoursMinutes(int hours, int minutes) {
@@ -1441,6 +1492,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get selectNone => 'Select none';
 
   @override
+  String likeSongsConfirm(int count) {
+    return 'Add $count songs to Liked?';
+  }
+
+  @override
+  String unlikeSongsConfirm(int count) {
+    return 'Remove $count songs from Liked?';
+  }
+
+  @override
+  String playNextSongsConfirm(int count) {
+    return 'Play $count songs next?';
+  }
+
+  @override
   String get multiSelect => 'Select';
 
   @override
@@ -1594,6 +1660,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hotkeyClear => 'Clear';
+
+  @override
+  String get hotkeyRestoreDefault => 'Restore default';
 
   @override
   String get hotkeyLyrics => 'Show or hide desktop lyrics';

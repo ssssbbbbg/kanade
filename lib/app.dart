@@ -14,10 +14,11 @@ import 'download/download_controller.dart';
 import 'l10n/app_localizations.dart';
 import 'l10n/localizations_delegates.dart';
 import 'library/library_controller.dart';
-import 'player/android_playback_connection.dart';
 import 'player/floating_lyrics.dart';
 import 'player/media_session.dart';
 import 'player/player_controller.dart';
+import 'player/startup_cover.dart';
+import 'settings/audio_settings.dart';
 import 'settings/locale_controller.dart';
 import 'settings/lyric_settings.dart';
 import 'settings/lyrics_window_settings.dart';
@@ -28,6 +29,7 @@ import 'ui/cover_shadow.dart';
 import 'ui/glass.dart';
 import 'ui/home_shell.dart';
 import 'ui/player_page.dart';
+import 'ui/song_list_page.dart';
 import 'ui/theme.dart';
 import 'ui/theme_reveal.dart';
 import 'ui/title_bar.dart';
@@ -35,28 +37,22 @@ import 'ui/title_bar.dart';
 /// 启动前的初始化：播放器、Rust 层和它的数据目录、窗口、着色器。main 和集成测试共用。
 /// 集成测试传 [dataDir] 用数据库副本，别和真正的 App 共用 kanade.db。
 /// [hidden] 是开机自启动：窗口不弹出来，只留托盘图标。
-Future<void> initApp({
-  String? dataDir,
-  bool separateAndroidPlayback = false,
-  bool hidden = false,
-}) async {
+Future<void> initApp({String? dataDir, bool hidden = false}) async {
   MediaKit.ensureInitialized();
   await RustLib.init();
   await setupWindow();
   final directory = dataDir ?? (await getApplicationSupportDirectory()).path;
-  if (separateAndroidPlayback) {
-    await api.initUiCore(dataDir: directory);
-  } else {
-    await api.initCore(dataDir: directory);
-  }
+  await api.initCore(dataDir: directory);
+  await StartupCover.load(directory);
   // 预热玻璃着色器，避免第一次出现玻璃时闪白
   await KanadeGlass.initialize();
   unawaited(loadCoverShadow());
   if (Platform.isWindows) {
     unawaited(
-      WidgetsBinding.instance.waitUntilFirstFrameRasterized.then(
-        (_) => PlayerPage.warmUp(),
-      ),
+      WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) async {
+        await PlayerPage.warmUp();
+        await SongListPage.warmUp();
+      }),
     );
   }
   if (!hidden) showWindowAfterFirstFrame();
@@ -68,12 +64,10 @@ class AppProviders extends StatelessWidget {
     super.key,
     required this.child,
     this.mediaSession = true,
-    this.androidPlaybackDirectory,
   });
 
   final Widget child;
   final bool mediaSession;
-  final String? androidPlaybackDirectory;
 
   @override
   Widget build(BuildContext context) {
@@ -91,49 +85,17 @@ class AppProviders extends StatelessWidget {
               LibraryController(context.read<AuthController>()),
           lazy: false,
         ),
-        // Android 上播放和下载都在播放进程里，两边共用这条连接
-        Provider<AndroidPlaybackConnection?>(
-          create: (_) => switch (androidPlaybackDirectory) {
-            final directory? => AndroidPlaybackConnection(directory),
-            null => null,
-          },
-          dispose: (_, connection) => connection?.dispose(),
-        ),
+        ChangeNotifierProvider(create: (_) => AudioSettings()),
         ChangeNotifierProvider(
-          lazy: androidPlaybackDirectory == null,
-          create: (context) =>
-              switch (context.read<AndroidPlaybackConnection?>()) {
-                final connection? => PlayerController.android(
-                  context.read<AuthController>(),
-                  context.read<LibraryController>(),
-                  context.read<LocaleController>(),
-                  connection,
-                ),
-                null => PlayerController(
-                  context.read<AuthController>(),
-                  isLiked: context.read<LibraryController>().isLiked,
-                ),
-              },
-        ),
-        ChangeNotifierProvider(
-          create: (context) =>
-              DownloadController(context.read<AndroidPlaybackConnection?>()),
-        ),
-        // 悬浮歌词跑在播放进程里，设置两边互相转告
-        if (androidPlaybackDirectory != null)
-          Provider<FloatingLyricsLink>(
-            lazy: false,
-            create: (context) => FloatingLyricsLink(
-              context.read<AndroidPlaybackConnection?>()!,
-              context.read<LyricsWindowSettings>(),
-              context.read<LyricSettings>(),
-            ),
-            dispose: (_, link) => link.dispose(),
+          create: (context) => PlayerController(
+            context.read<AuthController>(),
+            audio: context.read<AudioSettings>(),
+            isLiked: context.read<LibraryController>().isLiked,
           ),
+        ),
+        ChangeNotifierProvider(create: (_) => DownloadController()),
       ],
-      child: mediaSession && androidPlaybackDirectory == null
-          ? _MediaSessionHost(child: child)
-          : child,
+      child: mediaSession ? _MediaSessionHost(child: child) : child,
     );
   }
 }
@@ -163,7 +125,6 @@ class _MediaSessionHostState extends State<_MediaSessionHost> {
             : null,
       ),
     );
-    // 播放不分进程时悬浮歌词跟着界面这边的播放器
     FloatingLyrics.attach(
       context.read<PlayerController>(),
       context.read<LyricsWindowSettings>(),
@@ -227,6 +188,35 @@ class _SpaceToggle extends StatelessWidget {
   }
 }
 
+/// 文案是简体，但语言只有 zh 没写文字码，Windows 排版会先挑繁体/日文字体，
+/// 简体专用字（带、质、发）再回退到别的字体，同一行粗细不一。
+/// 补成 zh-Hans-CN；只写 Hans 不带地区实测没用。
+/// 只在 Windows 上补：Android 带上地区后 ▶ 会回退成彩色 emoji。
+class _SimplifiedScript extends StatelessWidget {
+  const _SimplifiedScript({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final locale = Localizations.localeOf(context);
+    if (!Platform.isWindows ||
+        locale.languageCode != 'zh' ||
+        locale.scriptCode != null) {
+      return child;
+    }
+    return Localizations.override(
+      context: context,
+      locale: const Locale.fromSubtags(
+        languageCode: 'zh',
+        scriptCode: 'Hans',
+        countryCode: 'CN',
+      ),
+      child: child,
+    );
+  }
+}
+
 /// 托盘那边点关闭时要在这里弹询问框，它不在任何页面里。
 final _navigator = GlobalKey<NavigatorState>();
 
@@ -252,8 +242,9 @@ class KanadeApp extends StatelessWidget {
         themeAnimationDuration: revealing
             ? Duration.zero
             : kThemeAnimationDuration,
-        builder: (context, child) =>
-            _SpaceToggle(child: WindowFrame(child: child!)),
+        builder: (context, child) => _SimplifiedScript(
+          child: _SpaceToggle(child: WindowFrame(child: child!)),
+        ),
         // 上面盖着弹窗或播放页时，首页不跟着键盘缩放：
         // 发现页的网格按排版约束建，键盘每动一帧都会整块重建，弹窗里输入时卡顿
         home: Builder(

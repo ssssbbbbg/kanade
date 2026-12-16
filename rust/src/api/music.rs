@@ -26,16 +26,10 @@ pub fn init_app() {
 
 /// 设置数据目录（SQLite 缓存和登录态存放处）。启动时调用一次。
 pub fn init_core(data_dir: String) -> Result<(), ApiError> {
-    init_ui_core(data_dir.clone())?;
-    audio_cache::init(std::path::Path::new(&data_dir).join("audio_cache")).map_err(api_error)
-}
-
-/// Android 界面与播放进程共用数据库，音频缓存只由播放进程打开。
-pub fn init_ui_core(data_dir: String) -> Result<(), ApiError> {
     let dir = std::path::Path::new(&data_dir);
     client::init_store(dir).map_err(api_error)?;
     download::init(dir.join("downloads"));
-    Ok(())
+    audio_cache::init(dir.join("audio_cache")).map_err(api_error)
 }
 
 /// 按分类搜索第 `page` 页（从 1 开始）。
@@ -183,11 +177,6 @@ pub fn get_downloads() -> Vec<DownloadItem> {
     download::list()
 }
 
-#[flutter_rust_bridge::frb(sync)]
-pub fn get_download(mid: String) -> Option<DownloadItem> {
-    download::get(&mid)
-}
-
 /// 加入下载队列，每首从 `quality` 开始逐档降级。
 pub fn download_songs(songs: Vec<Song>, quality: Quality) {
     download::downloader().enqueue(songs, quality)
@@ -267,6 +256,12 @@ pub fn set_download_dir(dir: String) -> Result<(), ApiError> {
 
 pub async fn get_song_qualities(mid: String) -> Result<Vec<QualityOption>, ApiError> {
     quality::song_qualities(&mid).await.map_err(api_error)
+}
+
+/// 播放取链接时从 `quality` 开始依次尝试的档位；播放器不支持的档位为空。
+#[flutter_rust_bridge::frb(sync)]
+pub fn quality_fallback(quality: Quality) -> Vec<Quality> {
+    quality::playback_chain(quality).unwrap_or_default()
 }
 
 pub async fn get_song_gain(mid: String) -> Result<f64, ApiError> {
@@ -538,6 +533,18 @@ pub async fn delete_playlist(dir_id: i64) -> Result<(), ApiError> {
     library::delete_playlist(dir_id).await.map_err(api_error)
 }
 
+/// 是否收藏了这个歌单（需要登录），`id` 是歌单 tid。
+pub async fn is_playlist_faved(id: i64) -> Result<bool, ApiError> {
+    library::is_playlist_faved(id).await.map_err(api_error)
+}
+
+/// 收藏 / 取消收藏别人的歌单（需要登录）。
+pub async fn set_playlist_faved(id: i64, faved: bool) -> Result<(), ApiError> {
+    library::set_playlist_faved(id, faved)
+        .await
+        .map_err(api_error)
+}
+
 /// 云端最近播放的歌曲（需要登录），从新到旧。
 pub async fn get_recent_plays() -> Result<Vec<Song>, ApiError> {
     history::recent_plays().await.map_err(api_error)
@@ -583,7 +590,7 @@ pub fn current_user() -> Option<UserInfo> {
     client::core().session().map(|s| login::user_of(&s))
 }
 
-/// 登录凭证被服务器拒绝、已自动退出登录时推送原因。只在界面进程订阅。
+/// 登录凭证被服务器拒绝、已自动退出登录时推送原因。
 pub fn watch_session_end(sink: StreamSink<SessionEndReason>) {
     client::on_session_end(move |reason| {
         let _ = sink.add(reason);
@@ -605,6 +612,11 @@ pub fn clear_cache() -> Result<(), ApiError> {
 
 pub fn record_play(record: PlayRecord) -> Result<(), ApiError> {
     client::core().store.play_log_add(&record).map_err(api_error)
+}
+
+/// 删掉一条播放记录：误切走一首又马上退回去时，那次切歌不算。
+pub fn forget_play(at: i64, mid: String) -> Result<(), ApiError> {
+    client::core().store.play_log_remove(at, &mid).map_err(api_error)
 }
 
 /// `since` 之后的播放记录（Unix 秒），按时间先后。

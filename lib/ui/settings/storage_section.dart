@@ -22,7 +22,7 @@ class _StorageSectionState extends State<_StorageSection> {
   int _limitMb = api.getAudioCacheLimitMb();
   int? _audioSize;
   int? _apiSize;
-  final _limitMenu = GlobalKey<GlassDropdownState<int>>();
+  final _limitMenu = GlobalKey<_MenuState<int>>();
 
   @override
   void initState() {
@@ -31,19 +31,18 @@ class _StorageSectionState extends State<_StorageSection> {
   }
 
   Future<void> _loadSizes() async {
-    final audio = await context.read<PlayerController>().audioCacheInfo();
+    final audio = await api.getAudioCacheSize();
     final other = await api.getApiCacheSize();
     if (!mounted) return;
     setState(() {
-      _audioSize = audio.bytes;
-      _limitMb = audio.limitMb;
+      _audioSize = audio;
+      _limitMb = api.getAudioCacheLimitMb();
       _apiSize = other;
     });
   }
 
   /// -1 表示自定义。
   Future<void> _selectLimit(int v) async {
-    final player = context.read<PlayerController>();
     int? mb = v;
     if (v < 0) {
       // 等菜单缩回去再弹输入框
@@ -52,7 +51,7 @@ class _StorageSectionState extends State<_StorageSection> {
       mb = await _customLimit();
     }
     if (mb == null) return;
-    await player.setAudioCacheLimit(mb);
+    await api.setAudioCacheLimitMb(mb: mb);
     if (!mounted) return;
     await _loadSizes();
   }
@@ -95,8 +94,7 @@ class _StorageSectionState extends State<_StorageSection> {
 
   Future<void> _clearAudio() async {
     final l = AppLocalizations.of(context);
-    final player = context.read<PlayerController>();
-    if (!await _confirm(
+    if (!await showConfirmDialog(
       context,
       l.clearAudioCacheConfirm,
       l.clear,
@@ -104,7 +102,7 @@ class _StorageSectionState extends State<_StorageSection> {
     )) {
       return;
     }
-    await player.clearAudioCache();
+    await api.clearAudioCache();
     if (!mounted) return;
     await _loadSizes();
     if (mounted) showToast(context, l.cacheCleared, kind: ToastKind.success);
@@ -112,7 +110,7 @@ class _StorageSectionState extends State<_StorageSection> {
 
   Future<void> _clearApi() async {
     final l = AppLocalizations.of(context);
-    if (!await _confirm(
+    if (!await showConfirmDialog(
       context,
       l.clearApiCacheConfirm,
       l.clear,
@@ -194,7 +192,7 @@ class _StorageSectionState extends State<_StorageSection> {
         _Item(
           icon: Icons.tune,
           title: l.audioCacheLimit,
-          value: GlassDropdown<int>(
+          value: _Menu<int>(
             key: _limitMenu,
             title: l.audioCacheLimit,
             values: const [..._limits, -1],

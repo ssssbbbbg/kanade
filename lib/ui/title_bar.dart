@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ffi' show Pointer;
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -18,27 +19,49 @@ const titleBarHeight = 32.0;
 /// main 和集成测试都要调用，之后由 [showWindowAfterFirstFrame] 或托盘把窗口叫出来。
 Future<void> setupWindow() async {
   if (!hasCustomTitleBar) return;
-  await windowManager.ensureInitialized();
-  await windowManager.waitUntilReadyToShow(
-    const WindowOptions(
-      titleBarStyle: TitleBarStyle.hidden,
-      minimumSize: Size(400, 560),
-    ),
-  );
+  // Windows 上 getCurrent() 只认活动窗口，找不到还隐藏着的主窗口，句柄由 runner 给。
+  final window = Platform.isWindows
+      ? Window.createWithNativeWindow(
+          Pointer.fromAddress(
+            (await DesktopSettings.channel.invokeMethod<int>('windowHandle'))!,
+          ),
+        )
+      : WindowManager.instance.getCurrent();
+  appWindow = window!
+    ..titleBarStyle = TitleBarStyle.hidden
+    ..minimumSize = const Size(400, 560).toNative();
 }
+
+/// 主窗口，[setupWindow] 之后可用。
+late Window appWindow;
 
 /// 在 runApp 之前调用，等首帧建好再显示窗口。
 /// 初始化 Rust 和着色器要一会儿，提前显示的话这段时间窗口是白的。
 void showWindowAfterFirstFrame() {
   if (!hasCustomTitleBar) return;
   WidgetsBinding.instance.addPostFrameCallback((_) async {
-    await windowManager.show();
-    await windowManager.focus();
+    // appWindow.show() 是同步 FFI，不等就会抢在首帧发出的 setBackground 之前显示，
+    // 打开动画里露出白底。
+    await WindowFrame._backgroundSet;
+    appWindow
+      ..show()
+      ..focus();
   });
 }
 
 /// 大于 0 时标题栏进入沉浸模式：按钮平时隐藏，鼠标移到窗口顶部才浮现。
 final _immersive = ValueNotifier<int>(0);
+
+/// 大于 0 时整个标题栏不显示，也不让出顶部位置（视频全屏）。
+final _hidden = ValueNotifier<int>(0);
+
+/// initState / dispose 发生在构建和树锁定期间，这时改 notifier 会让标题栏
+/// setState 报错（标题栏不更新），所以推到这一帧结束后再改。
+void _bump(ValueNotifier<int> notifier, int delta) {
+  SchedulerBinding.instance
+    ..addPostFrameCallback((_) => notifier.value += delta)
+    ..ensureVisualUpdate();
+}
 
 /// 包住需要沉浸式标题栏的页面（播放页），页面存在期间生效。
 class ImmersiveTitleBar extends StatefulWidget {
@@ -51,23 +74,42 @@ class ImmersiveTitleBar extends StatefulWidget {
 }
 
 class _ImmersiveTitleBarState extends State<ImmersiveTitleBar> {
-  // initState / dispose 发生在构建和树锁定期间，这时改 notifier 会让标题栏
-  // setState 报错（标题栏不更新），所以推到这一帧结束后再改。
-  static void _bump(int delta) {
-    SchedulerBinding.instance
-      ..addPostFrameCallback((_) => _immersive.value += delta)
-      ..ensureVisualUpdate();
-  }
-
   @override
   void initState() {
     super.initState();
-    _bump(1);
+    _bump(_immersive, 1);
   }
 
   @override
   void dispose() {
-    _bump(-1);
+    _bump(_immersive, -1);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+/// 包住全屏页面，页面存在期间整个标题栏隐藏。
+class HiddenTitleBar extends StatefulWidget {
+  const HiddenTitleBar({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<HiddenTitleBar> createState() => _HiddenTitleBarState();
+}
+
+class _HiddenTitleBarState extends State<HiddenTitleBar> {
+  @override
+  void initState() {
+    super.initState();
+    _bump(_hidden, 1);
+  }
+
+  @override
+  void dispose() {
+    _bump(_hidden, -1);
     super.dispose();
   }
 
@@ -84,6 +126,7 @@ class WindowFrame extends StatelessWidget {
   final Widget child;
 
   static Color? _background;
+  static Future<void>? _backgroundSet;
 
   /// 窗口打开动画时 Flutter 还没画上内容，露出的是窗口底色，要和页面背景一致才不闪白。
   static void _syncBackground(BuildContext context) {
@@ -91,8 +134,9 @@ class WindowFrame extends StatelessWidget {
     final color = Theme.of(context).scaffoldBackgroundColor;
     if (color == _background) return;
     _background = color;
-    unawaited(
-      DesktopSettings.channel.invokeMethod('setBackground', color.toARGB32()),
+    _backgroundSet = DesktopSettings.channel.invokeMethod(
+      'setBackground',
+      color.toARGB32(),
     );
   }
 
@@ -101,32 +145,41 @@ class WindowFrame extends StatelessWidget {
     if (!hasCustomTitleBar) return child;
     _syncBackground(context);
     final mq = MediaQuery.of(context);
+    return ValueListenableBuilder(
+      valueListenable: _hidden,
+      builder: (_, hidden, _) => _frame(mq, hidden: hidden > 0),
+    );
+  }
+
+  Widget _frame(MediaQueryData mq, {required bool hidden}) {
+    final top = mq.padding.top + (hidden ? 0 : titleBarHeight);
     return Stack(
       children: [
         MediaQuery(
-          data: mq.copyWith(
-            padding: mq.padding.copyWith(top: mq.padding.top + titleBarHeight),
-          ),
+          data: mq.copyWith(padding: mq.padding.copyWith(top: top)),
           child: child,
         ),
         // MaterialApp.builder 在 Navigator 外面，没有 Overlay，按钮的 Tooltip 需要自己给一个。
         // 只有顶部 32px 能命中，其余区域的点击会落到下面的页面。
         Positioned.fill(
-          child: Overlay(
-            initialEntries: [
-              OverlayEntry(
-                builder: (_) => const Align(
-                  alignment: Alignment.topCenter,
-                  child: SizedBox(
-                    height: titleBarHeight,
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: _TitleBar(),
+          child: Offstage(
+            offstage: hidden,
+            child: Overlay(
+              initialEntries: [
+                OverlayEntry(
+                  builder: (_) => const Align(
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(
+                      height: titleBarHeight,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: _TitleBar(),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
@@ -141,7 +194,8 @@ class _TitleBar extends StatefulWidget {
   State<_TitleBar> createState() => _TitleBarState();
 }
 
-class _TitleBarState extends State<_TitleBar> with WindowListener {
+class _TitleBarState extends State<_TitleBar> {
+  late final ListenerId _listener;
   bool _maximized = false;
   bool _focused = true;
   bool _hover = false;
@@ -153,16 +207,14 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
   @override
   void initState() {
     super.initState();
-    windowManager.addListener(this);
-    windowManager.isMaximized().then((v) {
-      if (mounted) setState(() => _maximized = v);
-    });
+    _maximized = appWindow.isMaximized;
+    _listener = appWindow.addListener(_onWindowEvent);
     SchedulerBinding.instance.addPersistentFrameCallback(_probe);
   }
 
   @override
   void dispose() {
-    windowManager.removeListener(this);
+    appWindow.removeListener(_listener);
     super.dispose();
   }
 
@@ -193,17 +245,21 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
     }
   }
 
-  @override
-  void onWindowMaximize() => setState(() => _maximized = true);
-  @override
-  void onWindowUnmaximize() => setState(() => _maximized = false);
-  @override
-  void onWindowFocus() => setState(() => _focused = true);
-  @override
-  void onWindowBlur() => setState(() => _focused = false);
+  void _onWindowEvent(WindowEvent event) {
+    if (!mounted) return;
+    switch (event) {
+      case WindowMaximizedEvent() || WindowRestoredEvent():
+        setState(() => _maximized = appWindow.isMaximized);
+      case WindowFocusedEvent():
+        setState(() => _focused = true);
+      case WindowBlurredEvent():
+        setState(() => _focused = false);
+      default:
+    }
+  }
 
   void _toggleMaximize() =>
-      _maximized ? windowManager.unmaximize() : windowManager.maximize();
+      _maximized ? appWindow.unmaximize() : appWindow.maximize();
 
   @override
   Widget build(BuildContext context) {
@@ -222,7 +278,7 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
           tooltip: l.windowMinimize,
           glyph: _Glyph.minimize,
           color: fg,
-          onPressed: windowManager.minimize,
+          onPressed: appWindow.minimize,
         ),
         _CaptionButton(
           tooltip: _maximized ? l.windowRestore : l.windowMaximize,
@@ -235,7 +291,7 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
           glyph: _Glyph.close,
           color: fg,
           danger: true,
-          onPressed: windowManager.close,
+          onPressed: appWindow.close,
         ),
       ],
     );
@@ -248,7 +304,7 @@ class _TitleBarState extends State<_TitleBar> with WindowListener {
           Expanded(
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
-              onPanStart: (_) => windowManager.startDragging(),
+              onPanStart: (_) => appWindow.startDragging(),
               onDoubleTap: _toggleMaximize,
             ),
           ),

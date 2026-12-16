@@ -54,6 +54,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get retry => '重试';
 
   @override
+  String get retrying => '正在重试…';
+
+  @override
   String get loading => '加载中';
 
   @override
@@ -81,6 +84,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get radioRadar => '刷歌模式';
+
+  @override
+  String get radioGuessYouLikeHint => '按你的口味一直放';
+
+  @override
+  String get radioRadarHint => '一首接一首';
 
   @override
   String radioFailed(String error) {
@@ -295,6 +304,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get logout => '退出登录';
+
+  @override
+  String get myProfile => '个人主页';
 
   @override
   String get notLoggedIn => '未登录';
@@ -748,6 +760,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get smartShuffleHint => '随机播放时按你的收听习惯挑歌';
 
   @override
+  String get recommendInLiked => '推荐插播';
+
+  @override
+  String get recommendInLikedHint => '播放我喜欢时，不时插入一两首你可能喜欢的歌';
+
+  @override
+  String get recommendedSong => '推荐';
+
+  @override
   String get floatOutput => '32 位浮点输出';
 
   @override
@@ -870,6 +891,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get myPlaylists => '我的歌单';
 
   @override
+  String mineStats(int playlists, int liked) {
+    return '$playlists 个歌单 · 喜欢 $liked 首';
+  }
+
+  @override
   String get playlistsCreated => '创建的';
 
   @override
@@ -889,6 +915,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get deletePlaylist => '删除歌单';
+
+  @override
+  String get favPlaylist => '收藏';
+
+  @override
+  String get unfavPlaylist => '取消收藏';
+
+  @override
+  String get playlistFaved => '已收藏歌单';
+
+  @override
+  String get playlistUnfaved => '已取消收藏歌单';
 
   @override
   String get delete => '删除';
@@ -1061,6 +1099,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get showLess => '收起';
+
+  @override
+  String get showPicture => '显示图片';
+
+  @override
+  String get hidePicture => '隐藏图片';
 
   @override
   String durationHoursMinutes(int hours, int minutes) {
@@ -1356,6 +1400,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get selectNone => '取消全选';
 
   @override
+  String likeSongsConfirm(int count) {
+    return '将 $count 首歌加入我喜欢？';
+  }
+
+  @override
+  String unlikeSongsConfirm(int count) {
+    return '将 $count 首歌从我喜欢中移除？';
+  }
+
+  @override
+  String playNextSongsConfirm(int count) {
+    return '将 $count 首歌加到下一首播放？';
+  }
+
+  @override
   String get multiSelect => '多选';
 
   @override
@@ -1503,6 +1562,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get hotkeyClear => '清除';
+
+  @override
+  String get hotkeyRestoreDefault => '恢复默认';
 
   @override
   String get hotkeyLyrics => '打开/关闭桌面歌词';

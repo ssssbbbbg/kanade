@@ -16,10 +16,6 @@ import 'types.dart';
 Future<void> initCore({required String dataDir}) =>
     RustLib.instance.api.crateApiMusicInitCore(dataDir: dataDir);
 
-/// Android 界面与播放进程共用数据库，音频缓存只由播放进程打开。
-Future<void> initUiCore({required String dataDir}) =>
-    RustLib.instance.api.crateApiMusicInitUiCore(dataDir: dataDir);
-
 /// 按分类搜索第 `page` 页（从 1 开始）。
 Future<SearchResult> search({
   required String keyword,
@@ -145,9 +141,6 @@ CachedAudio? getDownloadedAudio({required String mid}) =>
 List<DownloadItem> getDownloads() =>
     RustLib.instance.api.crateApiMusicGetDownloads();
 
-DownloadItem? getDownload({required String mid}) =>
-    RustLib.instance.api.crateApiMusicGetDownload(mid: mid);
-
 /// 加入下载队列，每首从 `quality` 开始逐档降级。
 Future<void> downloadSongs({
   required List<Song> songs,
@@ -209,6 +202,10 @@ void setDownloadDir({required String dir}) =>
 
 Future<List<QualityOption>> getSongQualities({required String mid}) =>
     RustLib.instance.api.crateApiMusicGetSongQualities(mid: mid);
+
+/// 播放取链接时从 `quality` 开始依次尝试的档位；播放器不支持的档位为空。
+List<Quality> qualityFallback({required Quality quality}) =>
+    RustLib.instance.api.crateApiMusicQualityFallback(quality: quality);
 
 Future<double> getSongGain({required String mid}) =>
     RustLib.instance.api.crateApiMusicGetSongGain(mid: mid);
@@ -467,6 +464,16 @@ Future<void> renamePlaylist({
 Future<void> deletePlaylist({required PlatformInt64 dirId}) =>
     RustLib.instance.api.crateApiMusicDeletePlaylist(dirId: dirId);
 
+/// 是否收藏了这个歌单（需要登录），`id` 是歌单 tid。
+Future<bool> isPlaylistFaved({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiMusicIsPlaylistFaved(id: id);
+
+/// 收藏 / 取消收藏别人的歌单（需要登录）。
+Future<void> setPlaylistFaved({
+  required PlatformInt64 id,
+  required bool faved,
+}) => RustLib.instance.api.crateApiMusicSetPlaylistFaved(id: id, faved: faved);
+
 /// 云端最近播放的歌曲（需要登录），从新到旧。
 Future<List<Song>> getRecentPlays() =>
     RustLib.instance.api.crateApiMusicGetRecentPlays();
@@ -496,7 +503,7 @@ Future<UserInfo> loginWithCookie({required String cookie}) =>
 
 UserInfo? currentUser() => RustLib.instance.api.crateApiMusicCurrentUser();
 
-/// 登录凭证被服务器拒绝、已自动退出登录时推送原因。只在界面进程订阅。
+/// 登录凭证被服务器拒绝、已自动退出登录时推送原因。
 Stream<SessionEndReason> watchSessionEnd() =>
     RustLib.instance.api.crateApiMusicWatchSessionEnd();
 
@@ -509,6 +516,10 @@ Future<void> clearCache() => RustLib.instance.api.crateApiMusicClearCache();
 
 Future<void> recordPlay({required PlayRecord record}) =>
     RustLib.instance.api.crateApiMusicRecordPlay(record: record);
+
+/// 删掉一条播放记录：误切走一首又马上退回去时，那次切歌不算。
+Future<void> forgetPlay({required PlatformInt64 at, required String mid}) =>
+    RustLib.instance.api.crateApiMusicForgetPlay(at: at, mid: mid);
 
 /// `since` 之后的播放记录（Unix 秒），按时间先后。
 Future<List<PlayRecord>> getPlayLog({required PlatformInt64 since}) =>

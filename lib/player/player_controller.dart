@@ -5,51 +5,31 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
-import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show Int64List;
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../auth/auth_controller.dart';
 import '../data/data_ext.dart';
-import '../data/song_json.dart';
-import '../library/library_controller.dart';
-import '../settings/locale_controller.dart';
+import '../settings/audio_settings.dart';
 import '../src/rust/api/music.dart' as api;
 import '../src/rust/api/types.dart';
-import 'android_playback_connection.dart';
+import 'audio_effects.dart';
 import 'audio_source.dart';
+import 'display_metadata.dart';
+import 'liked_recommend.dart';
+import 'liked_recommender.dart';
+import 'play_log_recorder.dart';
 import 'player_error.dart';
-import 'playback_messages.dart';
 import 'player_session_store.dart';
+import 'radio_feed.dart';
+import 'sleep_timer.dart';
 import 'smart_shuffle.dart';
+import 'smart_shuffle_rounds.dart';
+import 'volume_fade.dart';
 
-part 'local_player_controller.dart';
-part 'remote_player_controller.dart';
+export 'radio_feed.dart' show RadioSource;
 
 enum PlayMode { sequence, repeatOne, shuffle }
-
-class RadioSource {
-  const RadioSource.guess() : kind = 'guess', seed = const [], id = null;
-  const RadioSource.radar(this.seed) : kind = 'radar', id = null;
-  const RadioSource.station(this.id) : kind = 'station', seed = const [];
-  const RadioSource.fromMessage(this.kind, this.seed, this.id);
-
-  final String kind;
-  final List<int> seed;
-  final int? id;
-
-  /// [page] 是已经取过的页数，重启后恢复刷歌模式时接着往后取。
-  Future<List<Song>> Function() _fetcher([int page = 0]) {
-    return switch (kind) {
-      'guess' => api.getGuessYouLike,
-      'radar' => () => api.getRadarSongs(
-        seed: Int64List.fromList(seed),
-        page: ++page,
-      ),
-      _ => () => api.getRadioSongs(id: id!),
-    };
-  }
-}
 
 /// “下一首播放”的结果：插进了队列、队列是空的所以直接开放、或者就是正在放的这首。
 enum PlayNextResult { queued, started, current }
@@ -87,65 +67,122 @@ enum PlayNextResult { queued, started, current }
   return (q, index);
 }
 
-/// 两种播放实现共用的状态与展示元数据，不持有本地播放器。
-abstract class PlayerController extends ChangeNotifier {
+/// 刚打开、还没加载成功的音源。这时出错就降一档重试。
+class _Attempt {
+  _Attempt(
+    this.song,
+    this.source,
+    this.start,
+    this.play,
+    this.token,
+    this.urlToken,
+  );
+
+  final Song song;
+  final AudioSource source;
+  final Duration? start;
+  final bool play;
+  final int token;
+  final int urlToken;
+}
+
+/// 播放队列、播放状态和展示元数据，持有 media_kit 的 [Player]。
+typedef _AudioState = ({
+  double volume,
+  Duration fade,
+  bool float,
+  bool normalize,
+  bool eq,
+  List<double> bands,
+});
+
+class PlayerController extends ChangeNotifier {
   /// [isLiked] 给智能随机加分用。
-  factory PlayerController(
-    AuthController auth, {
-    bool loadDisplayMetadata,
+  PlayerController(
+    this._auth, {
+    required this.audio,
+    this.loadDisplayMetadata = true,
     Player? player,
-    bool Function(Song)? isLiked,
-  }) = _LocalPlayerController;
-
-  factory PlayerController.android(
-    AuthController auth,
-    LibraryController library,
-    LocaleController locale,
-    AndroidPlaybackConnection connection,
-  ) = _RemotePlayerController;
-
-  PlayerController._(this._auth, {this.loadDisplayMetadata = true}) {
+    this._isLiked,
+  }) : _player =
+           player ??
+           Player(configuration: const PlayerConfiguration(title: 'Kanade')) {
     _auth.addListener(_onAuthChanged);
+    _applied = _audioState();
+    audio.addListener(_onAudioChanged);
     _restoreSession();
+    _subs.addAll([
+      _player.stream.playing.listen((v) {
+        // 一首放完时 mpv 会先报「暂停」，紧接着就自动切下一首。不能把它当成暂停告诉系统，
+        // 否则 Android 会撤掉后台播放服务和唤醒锁，切歌时在后台重新起不来，
+        // 结果是被杀后台，或者进度在走却没声音。
+        if (!v && _atEnd()) return;
+        // 换音源时 media_kit 会先 stop 报一次「暂停」再接着播，封面会因此缩一下又弹回
+        if (!v && _opening) return;
+        playing = v;
+        _reportPlay();
+        notifyListeners();
+      }),
+      _player.stream.buffering.listen((v) {
+        buffering = v;
+        notifyListeners();
+      }),
+      _player.stream.position.listen((v) {
+        // 手动切歌淡出的那一小段，进度条已经换成了新歌，旧歌的进度不再显示
+        if (_volumeFade.holding) return;
+        _log.advance(_token, v);
+        position.value = v;
+        _countAt(v);
+        _volumeFade.onPosition(v);
+      }),
+      _player.stream.duration.listen((v) {
+        duration = v;
+        // 拿到时长说明音源已经加载成功
+        if (v > Duration.zero) _attempt = null;
+        _reportPlay();
+        notifyListeners();
+      }),
+      _player.stream.completed.listen((done) {
+        // 淡出时旧歌刚好放完不算：已经在切去别的歌了
+        if (done && !_volumeFade.holding) _onCompleted();
+      }),
+      _player.stream.error.listen((e) {
+        // 个别音频帧解不出来（多见于文件开头结尾），mpv 会跳过继续放，不算出错
+        if (e.startsWith('Error decoding')) return;
+        if (_attempt != null) {
+          _downgrade(e);
+          return;
+        }
+        error = StreamFailed(e);
+        notifyListeners();
+      }),
+    ]);
+    if (audio.volume != 100) unawaited(_player.setVolume(audio.volume));
+    if (audio.floatOutput) _effects.queueFloat();
+    if (audio.eqEnabled) _effects.queueEq();
+    if (Platform.isWindows) {
+      // 退出时窗口直接关掉，走不到 dispose
+      _exitListener = AppLifecycleListener(
+        onExitRequested: () async {
+          await _log.finish(interrupted: true);
+          return AppExitResponse.exit;
+        },
+      );
+    }
   }
 
   final AuthController _auth;
+  final AudioSettings audio;
   final bool loadDisplayMetadata;
   final _sessionStore = PlayerSessionStore();
   static const _defaultQualityKey = 'default_quality';
   static const _modeKey = 'play_mode';
   static const _smartShuffleKey = 'smart_shuffle';
-  static const _volumeKey = 'volume';
-  static const _fadeKey = 'song_fade_seconds';
-  static const _sleepAfterSongKey = 'sleep_after_song';
-  static const _floatOutputKey = 'audio_float_output';
-  static const _normalizeVolumeKey = 'volume_normalize';
-  static const _eqEnabledKey = 'eq_enabled';
-  static const _eqBandsKey = 'eq_bands';
-
-  /// 均衡器每段的中心频率（Hz），一段一个倍频程。
-  static const eqFrequencies = [
-    31,
-    62,
-    125,
-    250,
-    500,
-    1000,
-    2000,
-    4000,
-    8000,
-    16000,
-  ];
-  static const eqMaxDb = 12.0;
+  static const _recommendKey = 'liked_recommend';
 
   List<Song> queue = [];
   int index = -1;
   Song? get current => index >= 0 && index < queue.length ? queue[index] : null;
-
-  /// 播放过渡时长；暂停和继续时的渐变最多 1 秒。
-  Duration fade = Duration(
-    seconds: int.tryParse(api.getPref(key: _fadeKey) ?? '') ?? 0,
-  );
 
   /// 默认音质用于启动和后续切歌，当前音源的档位见 actualQuality。
   Quality defaultQuality =
@@ -160,10 +197,16 @@ abstract class PlayerController extends ChangeNotifier {
 
   /// 随机模式按播放记录一轮一轮排顺序，见 [shuffleRound]；关着时每次从整个队列随便抽一首。
   bool smartShuffle = api.getPref(key: _smartShuffleKey) == 'true';
-  bool playing = false;
 
-  /// 进度还在走。暂停淡出时 [playing] 已经是 false，声音和进度要等淡完才停。
-  bool get advancing => playing;
+  /// 放“我喜欢”时，每放 1–3 首插一两首推荐。
+  bool recommendInLiked = api.getPref(key: _recommendKey) == 'true';
+
+  /// 队列是从“我喜欢”放的。
+  bool likedQueue = false;
+
+  /// 队列里插进来的推荐歌（mid）。它们不记进播放记录，轮过去就从队列里拿掉。
+  Set<String> recommended = const {};
+  bool playing = false;
   bool buffering = false;
   bool loading = false;
   Duration duration = Duration.zero;
@@ -173,163 +216,54 @@ abstract class PlayerController extends ChangeNotifier {
 
   /// 实际播放的音质，可能低于请求的档位。
   Quality? actualQuality;
-  List<QualityOption> qualityOptions = [];
-  bool qualitiesLoading = false;
-  Object? qualitiesError;
-  Lyric? lyric;
-
-  /// 当前歌曲的高潮片段，用于进度条标记。
-  ChorusRange? chorus;
   PlayerError? error;
 
-  /// 音量 0–100，重启后恢复上次的值。
-  double volume = (double.tryParse(api.getPref(key: _volumeKey) ?? '') ?? 100)
-      .clamp(0, 100);
+  late final _metadata = DisplayMetadata(
+    enabled: loadDisplayMetadata,
+    onChanged: notifyListeners,
+  );
+  List<QualityOption> get qualityOptions => _metadata.qualityOptions;
+  bool get qualitiesLoading => _metadata.qualitiesLoading;
+  Object? get qualitiesError => _metadata.qualitiesError;
+  Lyric? get lyric => _metadata.lyric;
 
-  /// 定时关闭时间；仅存于内存，等待当前歌曲结束时可以早于现在。
-  DateTime? sleepAt;
+  /// 当前歌曲的高潮片段，用于进度条标记。
+  ChorusRange? get chorus => _metadata.chorus;
 
-  /// 定时到了先把当前这首放完再停。
-  bool sleepAfterSong = api.getPref(key: _sleepAfterSongKey) == 'true';
+  /// 当前应高亮的歌词行。
+  int lyricIndexAt(Duration pos) => _metadata.lyricIndexAt(pos);
 
-  /// 以 32 位浮点格式交给系统音频输出。Windows 共享模式本来就是浮点，只在 Android 上有用。
-  bool floatOutput =
-      Platform.isAndroid && api.getPref(key: _floatOutputKey) == 'true';
+  late final _sleep = SleepTimer(
+    playing: () => playing,
+    pause: () => unawaited(pause()),
+  );
+  DateTime? get sleepAt => _sleep.at;
+  bool get sleepAfterSong => _sleep.afterSong;
 
-  /// 按 QQ 音乐给的响度修正值把每首歌调到差不多响，见 [Song.gainDb]。
-  bool normalizeVolume = api.getPref(key: _normalizeVolumeKey) == 'true';
-
-  bool eqEnabled = api.getPref(key: _eqEnabledKey) == 'true';
-
-  /// 每段的增益（dB），和 [eqFrequencies] 一一对应。
-  List<double> eqBands = _readEqBands();
-
-  static List<double> _readEqBands() {
-    final saved = api.getPref(key: _eqBandsKey)?.split(',');
-    final bands = saved?.map(double.tryParse).toList();
-    if (bands == null ||
-        bands.length != eqFrequencies.length ||
-        bands.contains(null)) {
-      return List.filled(eqFrequencies.length, 0);
-    }
-    return [for (final b in bands) b!.clamp(-eqMaxDb, eqMaxDb)];
-  }
-
-  int _metadataToken = 0;
-  int _qualitiesToken = 0;
-
-  /// [start] 为 null 时按播放模式选第一首（随机播放）。“播放全部”这类不是点了某首的，
-  /// [picked] 传 false，智能随机不把它当成用户选的。
-  Future<void> playList(List<Song> songs, int? start, {bool picked = true});
-  Future<void> playRadio(RadioSource source, {List<Song>? first});
-  PlayNextResult playNext(Song song);
-  Future<void> playAt(int i);
-
-  /// 从队列里删掉第 [i] 首；删的是正在放的就接着放下一首，删空了就停下。
-  Future<void> removeAt(int i);
-
-  /// 把第 [from] 首挪到第 [to] 个位置（挪完后的下标）。
-  void moveQueue(int from, int to);
-  Future<void> next();
-  Future<void> previous();
-  Future<void> play();
-  Future<void> pause();
   Future<void> toggle() => playing ? pause() : play();
-  Future<void> seek(Duration d);
-
-  /// 播放进程重启后交回原来的进度：只记下位置，不开始播放。
-  Future<void> restorePosition(Duration d);
-  void setMode(PlayMode m);
-  void setSmartShuffle(bool v);
   void cycleMode() =>
       setMode(PlayMode.values[(mode.index + 1) % PlayMode.values.length]);
-  void setDefaultQuality(Quality q);
-  Future<void> setQuality(Quality q);
-  void setFade(Duration d);
-  Future<void> setVolume(double v);
-  void setSleepTimer(Duration? d);
-  void setSleepAfterSong(bool v);
-  void setFloatOutput(bool v);
-  void setNormalizeVolume(bool v);
-  void setEqEnabled(bool v);
 
-  /// 拖动滑条时每帧都会调。
-  void setEqBands(List<double> bands);
-  Future<({int limitMb, int bytes})> audioCacheInfo();
-  Future<void> setAudioCacheLimit(int mb);
-  Future<void> clearAudioCache();
-
-  /// 恢复、切歌和远程快照共用；清空队列时也要使旧请求失效。
-  void _refreshDisplayMetadata() {
-    final token = ++_metadataToken;
-    ++_qualitiesToken;
-    lyric = null;
-    chorus = null;
-    qualityOptions = [];
-    qualitiesError = null;
-    qualitiesLoading = false;
-    if (!loadDisplayMetadata) return;
-    unawaited(refreshQualities());
-    final song = current;
-    if (song == null) return;
-    unawaited(_loadLyric(song, token));
-    if (!isLocalSong(song)) unawaited(_loadChorus(song, token));
-  }
-
-  Future<void> _loadLyric(Song song, int token) async {
-    try {
-      final l = await api.getLyric(mid: song.mid, id: song.id);
-      if (token != _metadataToken) return;
-      lyric = l;
-      notifyListeners();
-    } catch (_) {}
-  }
-
-  Future<void> _loadChorus(Song song, int token) async {
-    try {
-      final c = await api.getSongChorus(id: song.id);
-      if (token != _metadataToken) return;
-      chorus = c;
-      notifyListeners();
-    } catch (_) {}
-  }
+  void _refreshDisplayMetadata() => _metadata.load(current);
 
   void _onAuthChanged() {
     if (loadDisplayMetadata) unawaited(refreshQualities());
   }
 
-  Future<void> refreshQualities() async {
-    final song = current;
-    final token = ++_qualitiesToken;
-    final online = song != null && !isLocalSong(song);
-    qualityOptions = [];
-    qualitiesError = null;
-    qualitiesLoading = online;
-    notifyListeners();
-    if (!online) return;
-    try {
-      final options = await api.getSongQualities(mid: song.mid);
-      if (token != _qualitiesToken) return;
-      qualityOptions = options;
-    } catch (e) {
-      if (token != _qualitiesToken) return;
-      qualitiesError = e;
-    }
-    if (token != _qualitiesToken) return;
-    qualitiesLoading = false;
-    notifyListeners();
-  }
-
-  /// 正在放的电台，存进会话；普通播放列表为 null。
-  Map<String, Object?>? get _radioSession => null;
-
-  /// 启动时从会话里读到的电台，由本地播放器接着往下取。
-  Map<String, dynamic>? _restoredRadio;
+  Future<void> refreshQualities() => _metadata.refreshQualities(current);
 
   /// 记下队列、当前歌曲和播放模式，下次启动时播放栏还显示这首。
   void _saveSession() {
     if (current == null) return;
-    _sessionStore.write(queue, index, mode.name, radio: _radioSession);
+    _sessionStore.write(
+      queue,
+      index,
+      mode.name,
+      radio: _radio.session,
+      round: _shuffle.session,
+      liked: likedQueue,
+      recommended: recommended,
+    );
   }
 
   /// 恢复上次的队列，只显示不播放。
@@ -338,36 +272,950 @@ abstract class PlayerController extends ChangeNotifier {
     if (session == null) return;
     queue = session.queue;
     index = session.index;
-    _restoredRadio = session.radio;
+    _restored = true;
+    _radio.restore(session.radio);
+    likedQueue = session.liked;
+    recommended = {
+      for (final s in queue)
+        if (session.recommended.contains(s.mid)) s.mid,
+    };
     // 旧版本只把模式存在会话里
     if (api.getPref(key: _modeKey) == null) {
       mode = PlayMode.values.asNameMap()[session.mode] ?? mode;
     }
+    if (mode == PlayMode.shuffle && smartShuffle) {
+      _shuffle.addAll(session.round);
+    }
+    // 重启前插好、紧跟在当前这首后面的推荐歌按插队的放；隔开的是退回上一首留下的，不算
+    _pinnedNext = pinnedRecommendations(queue, index, recommended);
     duration = Duration(seconds: queue[index].durationSecs);
     _refreshDisplayMetadata();
   }
 
-  /// 当前应高亮的歌词行。
-  int lyricIndexAt(Duration pos) {
-    final lines = lyric?.lines ?? const [];
-    final ms = pos.inMilliseconds;
-    var lo = 0, hi = lines.length - 1, ans = -1;
-    while (lo <= hi) {
-      final mid = (lo + hi) >> 1;
-      if (lines[mid].timeMs <= ms) {
-        ans = mid;
-        lo = mid + 1;
+  final Player _player;
+  final bool Function(Song)? _isLiked;
+  AppLifecycleListener? _exitListener;
+  late final Future<void> _androidDiskCache = _configureAndroidDiskCache();
+  final List<StreamSubscription> _subs = [];
+  final _random = Random();
+  late final _effects = MpvAudioEffects(
+    _player,
+    float: () => audio.floatOutput,
+    eqEnabled: () => audio.eqEnabled,
+    eqBands: () => audio.eqBands,
+    eqFrequencies: AudioSettings.eqFrequencies,
+    onFloatFailed: audio.setFloatOutput,
+    onEqFailed: audio.setEqEnabled,
+  );
+
+  late final _volumeFade = VolumeFade(
+    _player,
+    fade: () => audio.fade,
+    volume: () => audio.volume,
+  );
+
+  /// 上次交给播放器的设置，[_onAudioChanged] 只处理变了的。
+  late _AudioState _applied;
+
+  _AudioState _audioState() => (
+    volume: audio.volume,
+    fade: audio.fade,
+    float: audio.floatOutput,
+    normalize: audio.normalizeVolume,
+    eq: audio.eqEnabled,
+    bands: audio.eqBands,
+  );
+
+  void _onAudioChanged() {
+    final was = _applied;
+    final now = _applied = _audioState();
+    if (now.volume != was.volume) unawaited(_volumeFade.apply());
+    // 播放过渡时长改了，从当前进度起生效
+    if (now.fade != was.fade) _volumeFade.follow();
+    if (now.float != was.float) _effects.queueFloat(reload: true);
+    if (now.normalize != was.normalize) _normalizeChanged();
+    if (now.eq != was.eq) _effects.queueEq();
+    if (!identical(now.bands, was.bands)) _effects.throttleEq();
+  }
+
+  /// 淡出后新歌没换成（取不到音源、跳过也都失败）：旧歌还在放，音量和进度重新跟着它走，
+  /// 不然它静音放下去、放完也不切歌。
+  void _releaseHold() {
+    // 淡出期间旧歌放完的事件被忽略了
+    if (_volumeFade.release() && _player.state.completed) _onCompleted();
+  }
+
+  /// 上次的队列是启动时恢复出来的，还没取过音源：按播放键时才真正打开。
+  bool _restored = false;
+
+  /// 正在把新音源交给播放器并接着播放，期间忽略它报的暂停。
+  bool _opening = false;
+
+  /// 每次切歌递增，用来丢弃过期的异步结果。
+  int _token = 0;
+
+  /// 每次重新取播放链接（切歌、切音质或降级重试）递增。
+  int _urlToken = 0;
+
+  _Attempt? _attempt;
+
+  /// 当前这首歌之前已经连续跳过了几首播不了的歌。
+  int _skipped = 0;
+
+  /// 已经上报过最近播放的那次切歌（`_token`），切音质、拖进度不再重复上报。
+  int _reportedToken = -1;
+
+  /// 歌曲加载成功并真正开始播放后，记一次云端最近播放。只在登录时，失败不影响播放。
+  void _reportPlay() {
+    final song = current;
+    if (song == null ||
+        !playing ||
+        _attempt != null ||
+        _player.state.duration <= Duration.zero) {
+      return;
+    }
+    _log.markStarted(_token);
+    if (_reportedToken == _token || !_auth.loggedIn || isLocalSong(song)) {
+      return;
+    }
+    _reportedToken = _token;
+    api.reportPlay(songId: song.id).ignore();
+  }
+
+  /// 当前这首已经放到结尾（马上会自动切歌）。
+  bool _atEnd() {
+    final s = _player.state;
+    return s.completed ||
+        (s.duration > Duration.zero &&
+            s.position >= s.duration - const Duration(seconds: 1));
+  }
+
+  /// 切歌失败停下来时，按播放器的真实状态更新（放完时报的暂停之前被忽略了）。
+  void _syncPlaying() => playing = _player.state.playing;
+
+  final _radio = RadioFeed();
+
+  /// [start] 为 null 时按播放模式选第一首（随机播放）。“播放全部”这类不是点了某首的，
+  /// [picked] 传 false，智能随机不把它当成用户选的。[liked]：放的是“我喜欢”。
+  Future<void> playList(
+    List<Song> songs,
+    int? start, {
+    bool picked = true,
+    bool liked = false,
+  }) async {
+    final token = _token;
+    final request = ++_listRequest;
+    var first = start ?? 0;
+    List<String>? round;
+    if (start == null && mode == PlayMode.shuffle && songs.length > 1) {
+      if (smartShuffle) {
+        _listPending = true;
+        round = await _shuffle.build(songs);
+        // 排的时候又来了一次播放列表，听后来的那次
+        if (request != _listRequest) return;
+        _listPending = false;
+        // 排的时候又点了别的歌
+        if (token != _token) return;
+        first = songs.indexWhere((s) => s.mid == round!.first);
       } else {
-        hi = mid - 1;
+        first = _random.nextInt(songs.length);
       }
     }
-    return ans;
+    _listPending = false;
+    // 换了一个列表，不是嫌这首不好听
+    _log.finish(interrupted: true);
+    _radio.stop();
+    _history.clear();
+    _recentPlayed.clear();
+    _log.clearSkips();
+    _shuffle.reset();
+    _playingMid = null;
+    likedQueue = liked;
+    recommended = const {};
+    _recommender.reset();
+    // 不然 current 会是新列表里同一位置的歌，被当成刚放过的
+    index = -1;
+    queue = List.of(songs);
+    if (queue.isEmpty) {
+      _refreshDisplayMetadata();
+      notifyListeners();
+      return;
+    }
+    if (round != null) _shuffle.addAll(round);
+    await _playAt(first, picked: start != null && picked);
+  }
+
+  /// 开始电台播放。`first` 是已经预取到的第一批（比如首页卡片封面用的那批），
+  /// 没有就现取；第一批取不到时抛出异常，由调用方提示。
+  Future<void> playRadio(RadioSource source, {List<Song>? first}) async {
+    final songs = await _radio.start(source, first: first);
+    _log.finish(interrupted: true);
+    _log.clearSkips();
+    likedQueue = false;
+    recommended = const {};
+    queue = List.of(songs);
+    await _playAt(0);
+  }
+
+  /// 往电台队列末尾补一批。返回是否补到了新歌。
+  Future<bool> _extendRadio() async {
+    final more = await _radio.more(queue);
+    if (more.isEmpty) return false;
+    queue = [...queue, ...more];
+    _saveSession();
+    notifyListeners();
+    return true;
+  }
+
+  /// “下一首播放”插在当前歌后面、还没放到的有几首；[next] 先按顺序放完它们，随机模式也是。
+  int _pinnedNext = 0;
+
+  /// 放过的歌（mid），随机模式下 [previous] 沿着它往回退。
+  final _history = <String>[];
+  String? _playingMid;
+
+  /// 每次 [playList] 递增；智能随机排第一轮时又来一次，前一次就作废。
+  int _listRequest = 0;
+
+  /// 有一次 [playList] 正在排第一轮，这时放完的歌不自动切下一首，等它接手。
+  bool _listPending = false;
+
+  late final _shuffle = SmartShuffleRounds(
+    queue: () => queue,
+    index: () => index,
+    history: () => _history,
+    recentPlayed: () => _recentPlayed,
+    scores: _scores,
+    random: _random,
+  );
+
+  /// 智能随机的下一首：按这一轮的顺序取，跳过已经不在队列里的。
+  /// 队列空了，或排的时候已经切了别的歌，返回 -1；排的时候换了模式或关了智能随机，返回 null。
+  Future<int?> _nextInRound() async {
+    final token = _token;
+    var built = false;
+    while (true) {
+      final i = _shuffle.take();
+      if (i != null) return i;
+      if (queue.isEmpty) return -1;
+      if (built) return (index + 1) % queue.length;
+      built = await _shuffle.refill(skip: recommended);
+      // 排的时候用户点了别的歌，这次的下一首不再算数
+      if (token != _token) return -1;
+      if (mode != PlayMode.shuffle || !smartShuffle) return null;
+    }
+  }
+
+  /// 按播放记录和最近下载打分；记录取不到就当没有。
+  Future<ShuffleScores> _scores() async {
+    final now = DateTime.now();
+    int daysAgo(int days) =>
+        now.subtract(Duration(days: days)).millisecondsSinceEpoch ~/ 1000;
+    var log = <PlayRecord>[];
+    var downloads = <String>{};
+    try {
+      log = await api.getPlayLog(since: daysAgo(smartShuffleLookbackDays));
+      downloads = (await api.getDownloadsSince(
+        since: daysAgo(smartShuffleNewDownloadDays),
+      )).toSet();
+    } catch (e) {
+      debugPrint('play log unavailable: $e');
+    }
+    return ShuffleScores(
+      log,
+      now: now,
+      isLiked: _isLiked,
+      newDownloads: downloads,
+    );
+  }
+
+  /// 这次切歌放到 90% 时要数进推荐的计数（`_token`）。退回上一首、插队的歌和重启后接着放的不数。
+  int _countToken = -1;
+
+  /// 放到 90% 才算听过这首；没到就切掉的不数，也不拿来挑推荐。
+  void _countAt(Duration v) {
+    final d = _player.state.duration;
+    // 取新歌链接时旧歌还在放，它的进度不算
+    if (_countToken != _token || loading || d <= Duration.zero || v < d * 0.9) {
+      return;
+    }
+    _countToken = -1;
+    final song = current;
+    if (song != null) _countRecommend(song, _token);
+  }
+
+  /// 刚放过的 2 首，从早到晚。推荐歌放完就不在队列里了，避开同歌手要靠这里。
+  final _recentPlayed = <Song>[];
+
+  void _addRecentPlayed(Song song) {
+    _recentPlayed.add(song);
+    if (_recentPlayed.length > 2) _recentPlayed.removeAt(0);
+  }
+
+  late final _recommender = LikedRecommender(
+    isLiked: _liked,
+    queue: () => queue,
+    recent: () => [..._recentPlayed, ?current],
+    scores: _scores,
+    random: _random,
+  );
+
+  bool get _recommending =>
+      recommendInLiked &&
+      likedQueue &&
+      !_radio.active &&
+      mode != PlayMode.repeatOne &&
+      _auth.loggedIn;
+
+  bool _liked(Song s) => _isLiked?.call(s) ?? false;
+
+  /// 一首喜欢的歌听到 90% 时数一下，到数了就按它挑推荐插到它后面。
+  void _countRecommend(Song song, int token) {
+    if (!_recommending ||
+        recommended.contains(song.mid) ||
+        !(_isLiked?.call(song) ?? true)) {
+      return;
+    }
+    // 后面还排着上一批没放的（重启前或重放这首前插好的），这首不数
+    if (queue
+        .skip(index + 1)
+        .take(_pinnedNext)
+        .any((s) => recommended.contains(s.mid))) {
+      return;
+    }
+    if (!_recommender.listened()) return;
+    unawaited(_insertRecommendations(song, token));
+  }
+
+  Future<void> _insertRecommendations(Song seed, int token) async {
+    final picks = await _recommender.pick(
+      seed,
+      scored: mode == PlayMode.shuffle && smartShuffle,
+    );
+    // 挑的时候切了歌、关了开关，或者队列里已经有了
+    if (token != _token || !_recommending) return;
+    final known = {for (final s in queue) s.mid};
+    final add = [
+      for (final s in picks)
+        if (known.add(s.mid)) s,
+    ];
+    if (add.isEmpty) return;
+    // 排在用户点的“下一首播放”后面
+    final at = index + 1 + _pinnedNext;
+    queue = [...queue.take(at), ...add, ...queue.skip(at)];
+    _pinnedNext += add.length;
+    recommended = {...recommended, for (final s in add) s.mid};
+    _recommender.markPushed(add);
+    _saveSession();
+    notifyListeners();
+  }
+
+  /// 推荐歌不算进智能随机的分数，放的时候收藏了的算。
+  late final _log = PlayLogRecorder(
+    counts: (song) => !recommended.contains(song.mid) || _liked(song),
+  );
+
+  /// 把歌插到当前这首后面。连着点几首时，后点的先放。
+  PlayNextResult playNext(Song song) {
+    if (current == null) {
+      unawaited(playList([song], 0));
+      return PlayNextResult.started;
+    }
+    if (current!.mid == song.mid) return PlayNextResult.current;
+    final (q, i) = insertNext(queue, index, song);
+    queue = q;
+    index = i;
+    _pinnedNext = min(_pinnedNext + 1, queue.length - 1 - index);
+    _shuffle.insertRandom(song.mid);
+    _saveSession();
+    notifyListeners();
+    return PlayNextResult.queued;
+  }
+
+  /// 界面上点的歌，算用户自己选的。
+  Future<void> playAt(int i) => _playAt(i, picked: true);
+
+  /// 从队列里删掉第 [i] 首；删的是正在放的就接着放下一首，删空了就停下。
+  Future<void> removeAt(int i) async {
+    if (i < 0 || i >= queue.length) return;
+    final removingCurrent = i == index;
+    if (i > index && i <= index + _pinnedNext) _pinnedNext--;
+    final removed = queue[i];
+    // 删完 current 就是下一首了，这里先记上
+    if (removingCurrent) _addRecentPlayed(removed);
+    // 正在放的留到切走时由 _playAt 拿掉，不然这次播放会被记进播放记录
+    if (!removingCurrent && recommended.contains(removed.mid)) {
+      recommended = {...recommended}..remove(removed.mid);
+    }
+    final (q, n) = removeFromQueue(queue, index, i);
+    queue = q;
+    if (q.isEmpty) {
+      _log.finish(interrupted: true);
+      ++_token;
+      ++_urlToken;
+      _attempt = null;
+      _radio.stop();
+      _pinnedNext = 0;
+      _restored = false;
+      likedQueue = false;
+      recommended = const {};
+      index = -1;
+      playing = false;
+      loading = false;
+      error = null;
+      actualQuality = null;
+      duration = Duration.zero;
+      position.value = Duration.zero;
+      _sessionStore.clear();
+      _refreshDisplayMetadata();
+      notifyListeners();
+      await _player.stop();
+      return;
+    }
+    if (removingCurrent) {
+      // 原来的下一首已经挪到这个位置；插过“下一首播放”的话它就是第一首插的
+      await _playAt(n, pinnedNext: max(0, _pinnedNext - 1));
+      return;
+    }
+    index = n;
+    _saveSession();
+    notifyListeners();
+  }
+
+  /// 把第 [from] 首挪到第 [to] 个位置（挪完后的下标）。
+  void moveQueue(int from, int to) {
+    if (from == to ||
+        from < 0 ||
+        from >= queue.length ||
+        to < 0 ||
+        to >= queue.length) {
+      return;
+    }
+    final p = _pinnedNext;
+    final movingCurrent = from == index;
+    final wasPinned = from > index && from <= index + p;
+    final (q, n) = moveInQueue(queue, index, from, to);
+    final pinned = !movingCurrent && to > n && to <= n + p;
+    queue = q;
+    index = n;
+    if (wasPinned && !pinned) _pinnedNext--;
+    if (!wasPinned && pinned) _pinnedNext++;
+    _pinnedNext = min(_pinnedNext, queue.length - 1 - index);
+    // 拖出插队的位置就当普通的歌，不然轮不到它就被当成跳过的拿掉了
+    final mid = q[to].mid;
+    if (!pinned && !movingCurrent && recommended.contains(mid)) {
+      recommended = {...recommended}..remove(mid);
+    }
+    _saveSession();
+    notifyListeners();
+  }
+
+  Future<void> _playAt(
+    int i, {
+    int skipped = 0,
+    int pinnedNext = 0,
+    Duration? start,
+    bool record = true,
+    bool picked = false,
+    bool count = true,
+    bool keepRecommended = false,
+  }) async {
+    if (i < 0 || i >= queue.length) return;
+    _log.finish();
+    final leaving = current;
+    if (leaving != null && leaving.mid != queue[i].mid) {
+      _addRecentPlayed(leaving);
+    }
+    final dropped = dropRecommendations(
+      queue: queue,
+      index: index,
+      recommended: recommended,
+      target: i,
+      pinnedNext: pinnedNext,
+      keep: keepRecommended,
+      isLiked: _liked,
+    );
+    if (!identical(dropped.queue, queue)) queue = dropped.queue;
+    recommended = dropped.recommended;
+    i = dropped.target;
+    pinnedNext = dropped.pinnedNext;
+    final mid = queue[i].mid;
+    _shuffle.remove(mid);
+    // 放失败被跳过的歌不记
+    if (record &&
+        skipped == 0 &&
+        error == null &&
+        _playingMid != null &&
+        _playingMid != mid) {
+      _history.add(_playingMid!);
+      if (_history.length > 500) _history.removeAt(0);
+    }
+    _playingMid = mid;
+    // 手动点了别的歌，之前插的“下一首”就不再算数
+    _pinnedNext = pinnedNext;
+    final token = ++_token;
+    final urlToken = ++_urlToken;
+    _log.begin(
+      queue[i],
+      token,
+      picked: picked,
+      shuffle: mode == PlayMode.shuffle && !_radio.active,
+    );
+    _attempt = null;
+    _skipped = skipped;
+    _restored = false;
+    index = i;
+    _saveSession();
+    loading = true;
+    error = null;
+    actualQuality = null;
+    position.value = start ?? Duration.zero;
+    duration = Duration(seconds: queue[i].durationSecs);
+    _refreshDisplayMetadata();
+    notifyListeners();
+
+    final song = queue[i];
+    _countToken = count ? token : -1;
+    // 电台快放完时提前取下一批，切歌时不用等
+    if (_radio.active && i >= queue.length - 2) unawaited(_extendRadio());
+    try {
+      // 自动跳过播不了的歌时，它本来就没声音，不用淡出
+      await _open(
+        song,
+        quality,
+        token: token,
+        urlToken: urlToken,
+        start: start,
+        fadeOut: skipped == 0,
+      );
+    } catch (e) {
+      if (token != _token || urlToken != _urlToken) return;
+      error = PlaybackFailed(song, e);
+      if (await _skipFailed()) return;
+      _releaseHold();
+      _syncPlaying();
+    }
+    // 降级重试已经接手时由它收尾
+    if (token != _token || urlToken != _urlToken) return;
+    loading = false;
+    notifyListeners();
+  }
+
+  /// 自动跳过无法播放的歌，整个队列都失败时停下。返回是否跳了。
+  Future<bool> _skipFailed() async {
+    if (queue.length <= 1 || _skipped >= queue.length - 1) return false;
+    loading = false;
+    notifyListeners();
+    var i = (index + 1) % queue.length;
+    // 智能随机按这一轮往下跳，不然会顺着列表一首首放
+    if (!_radio.active &&
+        _pinnedNext == 0 &&
+        mode == PlayMode.shuffle &&
+        smartShuffle) {
+      i = await _nextInRound() ?? (index + 1) % queue.length;
+    }
+    // 跳到的是插队的歌时接着按插队的放
+    await _playAt(
+      i,
+      skipped: _skipped + 1,
+      pinnedNext: max(0, _pinnedNext - 1),
+      count: _pinnedNext == 0,
+    );
+    return true;
+  }
+
+  Future<void> _configureAndroidDiskCache() async {
+    final native = _player.platform;
+    if (native is! NativePlayer) return;
+    // OpenSL ES 默认一次交给系统 250ms 的音频，整块共用一个音量，
+    // 淡入淡出听起来就是每 0.25 秒跳一级。缩到 50ms 让音量变化连贯。
+    await native.setProperty('opensles-buffer-size-in-ms', '50');
+    try {
+      // Android 的默认目录可能不可写，mpv 会退回内存缓存。
+      final directory = await getTemporaryDirectory();
+      await native.setProperty('demuxer-cache-dir', directory.path);
+    } catch (error) {
+      debugPrint('mpv disk cache unavailable: $error');
+    }
+  }
+
+  /// 边解边播的音源从上次位置恢复或往后拖时，要等本机解码追上，可能超过
+  /// media_kit 默认的 5 秒网络超时；本机中转在解码失败或切歌时会断开，
+  /// 所以这类音源不限时，其他音源保持 5 秒。
+  Future<void> _setNetworkTimeout({required bool decoded}) async {
+    final native = _player.platform;
+    if (native is! NativePlayer) return;
+    await native.setProperty('network-timeout', decoded ? '0' : '5');
+  }
+
+  /// 取音源并交给播放器。取不到任何音质的链接时抛出异常；
+  /// 拿到了却播不了的情况由 [_downgrade] 处理。
+  Future<void> _open(
+    Song song,
+    Quality q, {
+    required int token,
+    required int urlToken,
+    Duration? start,
+    bool play = true,
+    bool fadeOut = false,
+  }) async {
+    bool stale() => token != _token || urlToken != _urlToken;
+    final gain = _gainOf(song);
+    final src = await AudioSource.resolve(song, q, stale: stale);
+    if (src == null || stale()) return;
+    if (Platform.isAndroid) {
+      await _androidDiskCache;
+      if (stale()) return;
+    }
+    final attempt = _Attempt(song, src, start, play, token, urlToken);
+    final ready = src.waitUntilReady();
+    if (ready != null) {
+      try {
+        await ready;
+      } catch (e) {
+        if (!stale()) {
+          _attempt = attempt;
+          _downgrade(e);
+        }
+        return;
+      }
+      if (stale()) return;
+    }
+    final db = await gain;
+    if (stale()) return;
+    actualQuality = src.quality;
+    // 链接取到了再淡出，取链接的这段时间旧歌照常放
+    if (fadeOut) {
+      await _volumeFade.fadeOut(playing: playing);
+      if (stale()) return;
+    }
+    await _effects.beforeOpen();
+    if (stale()) return;
+    _attempt = attempt;
+    // 暂停淡到一半就换歌：不再接着淡，新歌从静音开始，等进度走起来再渐强
+    _volumeFade.startSong(start ?? Duration.zero);
+    try {
+      await _setNetworkTimeout(decoded: ready != null);
+      // 改了当场生效，留到最后，免得旧歌最后一下按新歌的增益放
+      await _applyGain(db);
+      // 等上面两步时又切了歌：再往下会停掉新歌已经建好的中转
+      if (stale()) return;
+      _opening = play;
+      api.activateAudio(source: src.url);
+      await _player.open(src.media(start: start), play: play);
+    } catch (e) {
+      _downgrade(e);
+    } finally {
+      _opening = false;
+      // 过期了由接手的那次切歌放开旧歌的音量
+      if (!stale()) _volumeFade.endHold();
+    }
+  }
+
+  /// 音源加载失败：缓存文件坏了就删掉重新在线取，在线的就降一档，降到底算这首歌播不了。
+  void _downgrade(Object cause) {
+    final a = _attempt;
+    _attempt = null;
+    if (a == null || a.token != _token || a.urlToken != _urlToken) return;
+    final next = a.source.fallback();
+    unawaited(() async {
+      try {
+        if (next == null) throw cause;
+        final urlToken = ++_urlToken;
+        loading = true;
+        notifyListeners();
+        await _open(
+          a.song,
+          next,
+          token: a.token,
+          urlToken: urlToken,
+          start: a.start,
+          play: a.play,
+        );
+        if (a.token != _token || urlToken != _urlToken) return;
+      } catch (e) {
+        if (a.token != _token) return;
+        error = PlaybackFailed(a.song, e);
+        if (await _skipFailed()) return;
+        _releaseHold();
+        _syncPlaying();
+      }
+      loading = false;
+      notifyListeners();
+    }());
+  }
+
+  void _onCompleted() {
+    if (queue.isEmpty) return;
+    final last = _log.current;
+    _log.finish(completed: true);
+    if (_sleep.pending) {
+      // 定时已到，等的就是这首放完：停在这首开头
+      _sleep.clear();
+      unawaited(_player.seek(Duration.zero));
+      unawaited(pause());
+      return;
+    }
+    if (_listPending) return;
+    if (mode == PlayMode.repeatOne) {
+      _player.seek(Duration.zero);
+      _player.play();
+      // 单曲循环每放完一遍记一次
+      if (last != null) {
+        _log
+                .begin(last.song, _token, picked: last.picked, shuffle: false)
+                .started =
+            true;
+      }
+    } else {
+      next();
+    }
+  }
+
+  Future<void> next() async {
+    if (queue.isEmpty) return;
+    // 电台按顺序往下播，到头时现取一批，取不到才回到开头
+    if (_radio.active) {
+      if (index + 1 >= queue.length) await _extendRadio();
+      await _playAt((index + 1) % queue.length);
+      return;
+    }
+    if (_pinnedNext > 0 && index + 1 < queue.length) {
+      await _playAt(
+        index + 1,
+        pinnedNext: _pinnedNext - 1,
+        picked: true,
+        count: false,
+      );
+    } else if (mode == PlayMode.shuffle && queue.length > 1 && smartShuffle) {
+      final i = await _nextInRound();
+      // 排的时候换了模式或关了智能随机，按现在的设置重新选
+      if (i == null) return next();
+      await _playAt(i);
+    } else if (mode == PlayMode.shuffle && queue.length > 1) {
+      var n = index;
+      while (n == index) {
+        n = _random.nextInt(queue.length);
+      }
+      await _playAt(n);
+    } else {
+      await _playAt((index + 1) % queue.length);
+    }
+  }
+
+  Future<void> previous() async {
+    if (queue.isEmpty) return;
+    if (position.value > const Duration(seconds: 5)) {
+      await _player.seek(Duration.zero);
+      return;
+    }
+    var i = (index - 1 + queue.length) % queue.length;
+    var record = true;
+    if (mode == PlayMode.shuffle && !_radio.active) {
+      while (_history.isNotEmpty) {
+        final mid = _history.removeLast();
+        final j = queue.indexWhere((s) => s.mid == mid);
+        if (j >= 0 && j != index) {
+          i = j;
+          record = false;
+          break;
+        }
+      }
+    }
+    // 退回去不是嫌这首不好听；退回的那首要是刚被切掉的，也不算
+    _log.finish(interrupted: true);
+    _log.forgetSkip(queue[i].mid);
+    if (mode == PlayMode.shuffle && smartShuffle && !_radio.active) {
+      _shuffle.putFirst(queue[index].mid);
+    }
+    await _playAt(i, record: record, count: false, keepRecommended: true);
+  }
+
+  /// 进度还在走。暂停淡出时 [playing] 已经是 false，声音和进度要等淡完才停。
+  bool get advancing => _player.state.playing;
+
+  Future<void> play() async {
+    if (_restored) {
+      // 重启前已经数过这首
+      return _playAt(index, pinnedNext: _pinnedNext, count: false);
+    }
+    // 定时停在一首的开头后又接着放，这一遍另记
+    if (_log.current == null && current != null) {
+      _log.begin(
+        current!,
+        _token,
+        picked: false,
+        shuffle: mode == PlayMode.shuffle && !_radio.active,
+      );
+    }
+    if (!_player.state.playing) {
+      // 从静音开始放，再慢慢升回原来的音量
+      _volumeFade.startFromSilence();
+      await _player.play();
+    } else if (!playing) {
+      // 暂停还在淡出时又按了播放：从现在的音量直接升回去
+      playing = true;
+      notifyListeners();
+    }
+    await _volumeFade.rampPause(1);
+  }
+
+  Future<void> pause() async {
+    _log.clearSkips();
+    if (playing) {
+      // 按钮先变成暂停，声音淡下去再真正停；中途又按了播放就不停了
+      playing = false;
+      notifyListeners();
+      if (!await _volumeFade.rampPause(0)) return;
+    } else {
+      _volumeFade.cancelPauseRamp();
+    }
+    await _player.pause();
+    // 快放完时按暂停，播放器报的暂停会被当成放完而忽略，这里补上
+    _syncPlaying();
+    notifyListeners();
+  }
+
+  Future<void> seek(Duration d) async {
+    if (_restored) {
+      return _playAt(index, start: d, pinnedNext: _pinnedNext, count: false);
+    }
+    return _player.seek(d);
+  }
+
+  /// 设置里改默认音质：保存下来，并从下一首开始使用。
+  void setDefaultQuality(Quality q) {
+    defaultQuality = q;
+    quality = q;
+    api.setPref(key: _defaultQualityKey, value: q.name);
+    notifyListeners();
+  }
+
+  void setMode(PlayMode m) {
+    mode = m;
+    _shuffle.reset();
+    api.setPref(key: _modeKey, value: m.name);
+    _saveSession();
+    notifyListeners();
+  }
+
+  void setSmartShuffle(bool v) {
+    smartShuffle = v;
+    _shuffle.reset();
+    api.setPref(key: _smartShuffleKey, value: '$v');
+    _saveSession();
+    notifyListeners();
+  }
+
+  /// 关掉时拿掉没轮到的推荐歌，收藏了的留下；正在放的放完再拿掉。
+  void setRecommendInLiked(bool v) {
+    recommendInLiked = v;
+    api.setPref(key: _recommendKey, value: '$v');
+    if (!v && recommended.isNotEmpty) {
+      final r = removeRecommendations(
+        queue: queue,
+        index: index,
+        pinnedNext: _pinnedNext,
+        recommended: recommended,
+        isLiked: _liked,
+      );
+      queue = r.queue;
+      index = r.index;
+      _pinnedNext = r.pinnedNext;
+      recommended = r.recommended;
+      _saveSession();
+    }
+    notifyListeners();
+  }
+
+  /// [d] 之后停止播放，null 关闭定时。
+  void setSleepTimer(Duration? d) {
+    _sleep.set(d);
+    notifyListeners();
+  }
+
+  void setSleepAfterSong(bool v) {
+    _sleep.setAfterSong(v);
+    notifyListeners();
+  }
+
+  void _normalizeChanged() {
+    final song = current;
+    // 换歌途中旧歌还在放，交给 [_open] 按新设置调
+    if (song != null && !loading) {
+      unawaited(
+        _gainOf(song).then((db) async {
+          if (identical(current, song) && !loading) await _applyGain(db);
+        }),
+      );
+    }
+  }
+
+  /// 列表里没带响度的歌（旧版本存的队列等）去歌曲信息里补；最多等 1 秒，免得断网时卡住换歌。
+  Future<double> _gainOf(Song song) async {
+    if (!audio.normalizeVolume) return 0;
+    if (song.gainDb != 0 || isLocalSong(song)) return song.gainDb;
+    try {
+      return await api
+          .getSongGain(mid: song.mid)
+          .timeout(const Duration(seconds: 1));
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Future<void> _applyGain(double db) =>
+      _effects.applyGain(audio.normalizeVolume ? db : 0);
+
+  /// 切换当前歌曲的音质：从当前进度继续播放，暂停状态保持暂停。
+  /// 取链接失败时继续播放原来的音质。
+  Future<void> setQuality(Quality q) async {
+    final song = current;
+    final previous = quality;
+    quality = q;
+    if (song == null || (q == actualQuality && !loading)) {
+      notifyListeners();
+      return;
+    }
+    final token = _token;
+    final urlToken = ++_urlToken;
+    loading = true;
+    error = null;
+    notifyListeners();
+    try {
+      await _open(
+        song,
+        q,
+        token: token,
+        urlToken: urlToken,
+        start: position.value,
+        play: playing,
+      );
+      if (token != _token || urlToken != _urlToken) return;
+    } catch (e) {
+      if (token != _token || urlToken != _urlToken) return;
+      quality = previous;
+      error = PlaybackFailed(song, e);
+    }
+    loading = false;
+    notifyListeners();
   }
 
   @override
   void dispose() {
-    ++_metadataToken;
-    ++_qualitiesToken;
+    _exitListener?.dispose();
+    // 退出时正在放的这首也要记上
+    _log.finish(interrupted: true);
+    ++_token;
+    _volumeFade.dispose();
+    _sleep.dispose();
+    _effects.dispose();
+    audio.removeListener(_onAudioChanged);
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _player.dispose();
+    _metadata.dispose();
     _auth.removeListener(_onAuthChanged);
     position.dispose();
     super.dispose();

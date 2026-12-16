@@ -21,6 +21,9 @@ class _Results {
   bool loading = false;
   Object? error;
 
+  /// 出错后点了重试、还没出结果；这时继续显示出错插画的重连动画。
+  bool retrying = false;
+
   /// 跟着结果走，切换分类再切回来不会重播入场动画。
   final stagger = EntranceStagger.list();
 
@@ -81,22 +84,19 @@ class _ResultView extends StatelessWidget {
     final l = AppLocalizations.of(context);
     final r = results;
     if (r.length == 0) {
-      if (r.error != null) {
-        return Center(
-          child: TextButton(
-            onPressed: onRetry,
-            child: Text(
-              l.searchFailed(errorText(l, r.error!)),
-              textAlign: TextAlign.center,
-            ),
-          ),
+      if (r.error != null || r.retrying) {
+        return ErrorState(
+          message: r.error == null
+              ? ''
+              : l.searchFailed(errorText(l, r.error!)),
+          onRetry: onRetry,
+          retrying: r.retrying,
         );
       }
-      return Center(
-        child: r.loading || r.page == 0
-            ? const PageLoading()
-            : Text(l.searchNoResults),
-      );
+      if (r.loading || r.page == 0) {
+        return const Center(child: PageLoading());
+      }
+      return const SearchEmptyState();
     }
     final rows = kind == SearchKind.all ? _allRows(context, l, r) : null;
     final count = rows?.length ?? r.length;
@@ -212,14 +212,17 @@ class _ResultView extends StatelessWidget {
           final p = list[i];
           return SizedBox(
             width: 124,
-            child: PlaylistCard(
-              title: p.title,
-              coverUrl: p.coverUrl,
-              badge: p.playCount > BigInt.zero
-                  ? '▶ ${formatCount(l, p.playCount.toInt())}'
-                  : null,
-              onTap: () =>
-                  openPage(context, SongListPage.playlist(p.id, p.title)),
+            child: PlaylistMenuRegion(
+              id: p.id,
+              child: PlaylistCard(
+                title: p.title,
+                coverUrl: p.coverUrl,
+                badge: p.playCount > BigInt.zero
+                    ? '▶ ${formatCount(l, p.playCount.toInt())}'
+                    : null,
+                onTap: () =>
+                    openPage(context, SongListPage.playlist(p.id, p.title)),
+              ),
             ),
           );
         },
@@ -325,25 +328,28 @@ class _ResultView extends StatelessWidget {
     BuildContext context,
     AppLocalizations l,
     PlaylistBrief p,
-  ) => ListTile(
-    leading: Cover(p.coverUrl, size: 52, radius: 12),
-    title: Text(
-      p.title,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+  ) => PlaylistMenuRegion(
+    id: p.id,
+    child: ListTile(
+      leading: Cover(p.coverUrl, size: 52, radius: 12),
+      title: Text(
+        p.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+      ),
+      subtitle: Text(
+        [
+          l.songCount(p.songCount),
+          if (p.creator.isNotEmpty) p.creator,
+          if (p.playCount > BigInt.zero)
+            '▶ ${formatCount(l, p.playCount.toInt())}',
+        ].join(' · '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      onTap: () => openPage(context, SongListPage.playlist(p.id, p.title)),
     ),
-    subtitle: Text(
-      [
-        l.songCount(p.songCount),
-        if (p.creator.isNotEmpty) p.creator,
-        if (p.playCount > BigInt.zero)
-          '▶ ${formatCount(l, p.playCount.toInt())}',
-      ].join(' · '),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    ),
-    onTap: () => openPage(context, SongListPage.playlist(p.id, p.title)),
   );
 
   Widget _footer(AppLocalizations l, _Results r) {

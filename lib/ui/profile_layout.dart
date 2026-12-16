@@ -4,63 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 
 import '../l10n/l10n_ext.dart';
+import 'pager.dart';
 import 'widgets.dart';
-
-/// 返回这一页的条目和“后面还有没有”；`page` 是已经取过几次，`offset` 是已有条数。
-typedef PageFetch<T> = Future<(List<T>, bool)> Function(int page, int offset);
-
-/// 一个分类的翻页数据，放在页面 State 里，切走再切回来不用重新加载。
-class Pager<T> extends ChangeNotifier {
-  Pager(this._fetch, {List<T> initial = const [], this.hasMore = true})
-    : items = [...initial],
-      _page = initial.isEmpty ? 0 : 1,
-      stagger = EntranceStagger.list(revealed: initial.length);
-
-  final PageFetch<T> _fetch;
-  final List<T> items;
-
-  /// 放这里而不是列表里，切走再切回来不会重播入场动画。
-  final EntranceStagger stagger;
-  int _page;
-
-  /// 只由 [more] 更新。
-  bool hasMore;
-  bool _loading = false;
-  bool _disposed = false;
-  Object? _error;
-
-  bool get loading => _loading;
-  Object? get error => _error;
-
-  Future<void> more() async {
-    if (_disposed || _loading || !hasMore || _error != null) return;
-    _loading = true;
-    notifyListeners();
-    try {
-      final (next, more) = await _fetch(_page, items.length);
-      if (_disposed) return;
-      items.addAll(next);
-      _page++;
-      hasMore = more && next.isNotEmpty;
-    } catch (e) {
-      if (_disposed) return;
-      _error = e;
-    }
-    _loading = false;
-    notifyListeners();
-  }
-
-  void retry() {
-    _error = null;
-    more();
-  }
-
-  @override
-  void dispose() {
-    _disposed = true;
-    super.dispose();
-  }
-}
 
 /// [Pager] 的列表；滚到末尾那一格被建出来时自动取下一页。
 class PagedSliver<T> extends StatelessWidget {
@@ -69,11 +14,13 @@ class PagedSliver<T> extends StatelessWidget {
     required this.pager,
     required this.itemBuilder,
     this.emptyText,
+    this.emptyTopPadding = 32,
   });
 
   final Pager<T> pager;
   final Widget Function(BuildContext, List<T>, int) itemBuilder;
   final String? emptyText;
+  final double emptyTopPadding;
 
   @override
   Widget build(BuildContext context) {
@@ -93,6 +40,10 @@ class PagedSliver<T> extends StatelessWidget {
           SliverToBoxAdapter(
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 200),
+              layoutBuilder: (current, previous) => Stack(
+                alignment: Alignment.topCenter,
+                children: [...previous, ?current],
+              ),
               child: _footer(context),
             ),
           ),
@@ -118,10 +69,10 @@ class PagedSliver<T> extends StatelessWidget {
       WidgetsBinding.instance.addPostFrameCallback((_) => pager.more());
     }
     if (pager.hasMore && pager.items.isEmpty) {
-      return const Padding(
-        key: ValueKey('first'),
-        padding: EdgeInsets.all(32),
-        child: PageLoading(),
+      return Padding(
+        key: const ValueKey('first'),
+        padding: EdgeInsets.fromLTRB(32, emptyTopPadding, 32, 32),
+        child: const PageLoading(),
       );
     }
     if (pager.hasMore) {
@@ -134,7 +85,7 @@ class PagedSliver<T> extends StatelessWidget {
     if (pager.items.isEmpty) {
       return Padding(
         key: const ValueKey('empty'),
-        padding: const EdgeInsets.all(32),
+        padding: EdgeInsets.fromLTRB(32, emptyTopPadding, 32, 32),
         child: Center(child: Text(emptyText ?? l.noItems)),
       );
     }
@@ -251,5 +202,55 @@ class RenderPinFiller extends RenderSliver {
       paintExtent: calculatePaintOffset(constraints, from: 0, to: extent),
       maxPaintExtent: extent,
     );
+  }
+}
+
+/// 把竖向列表里的一段整体横向挪 [dx]，点击跟着挪。
+class SliverShift extends SingleChildRenderObjectWidget {
+  const SliverShift({super.key, required this.dx, required Widget sliver})
+    : super(child: sliver);
+
+  final double dx;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      RenderSliverShift(dx);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderSliverShift renderObject,
+  ) => renderObject.dx = dx;
+}
+
+class RenderSliverShift extends RenderProxySliver {
+  RenderSliverShift(this._dx);
+
+  double _dx;
+  set dx(double value) {
+    if (value == _dx) return;
+    _dx = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      super.paint(context, offset.translate(_dx, 0));
+
+  @override
+  bool hitTestChildren(
+    SliverHitTestResult result, {
+    required double mainAxisPosition,
+    required double crossAxisPosition,
+  }) => super.hitTestChildren(
+    result,
+    mainAxisPosition: mainAxisPosition,
+    crossAxisPosition: crossAxisPosition - _dx,
+  );
+
+  @override
+  void applyPaintTransform(RenderObject child, Matrix4 transform) {
+    super.applyPaintTransform(child, transform);
+    transform.translateByDouble(_dx, 0, 0, 1);
   }
 }

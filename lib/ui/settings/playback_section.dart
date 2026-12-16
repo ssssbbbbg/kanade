@@ -16,7 +16,7 @@ class _PlaybackSection extends StatefulWidget {
 }
 
 class _PlaybackSectionState extends State<_PlaybackSection> {
-  final _qualityMenu = GlobalKey<GlassDropdownState<Quality>>();
+  final _qualityMenu = GlobalKey<_MenuState<Quality>>();
 
   @override
   Widget build(BuildContext context) {
@@ -24,19 +24,20 @@ class _PlaybackSectionState extends State<_PlaybackSection> {
     final defaultQuality = context.select<PlayerController, Quality>(
       (p) => p.defaultQuality,
     );
-    final fade = context.select<PlayerController, int>((p) => p.fade.inSeconds);
-    final floatOutput = context.select<PlayerController, bool>(
-      (p) => p.floatOutput,
+    final fade = context.select<AudioSettings, int>((a) => a.fade.inSeconds);
+    final floatOutput = context.select<AudioSettings, bool>(
+      (a) => a.floatOutput,
     );
-    final normalizeVolume = context.select<PlayerController, bool>(
-      (p) => p.normalizeVolume,
+    final normalizeVolume = context.select<AudioSettings, bool>(
+      (a) => a.normalizeVolume,
     );
     final smartShuffle = context.select<PlayerController, bool>(
       (p) => p.smartShuffle,
     );
-    final eqEnabled = context.select<PlayerController, bool>(
-      (p) => p.eqEnabled,
+    final recommendInLiked = context.select<PlayerController, bool>(
+      (p) => p.recommendInLiked,
     );
+    final eqEnabled = context.select<AudioSettings, bool>((a) => a.eqEnabled);
     return _Group(
       widget.frame,
       rows: [
@@ -44,7 +45,7 @@ class _PlaybackSectionState extends State<_PlaybackSection> {
           icon: Icons.high_quality_outlined,
           title: l.defaultQuality,
           hint: l.defaultQualityHint,
-          value: GlassDropdown<Quality>(
+          value: _Menu<Quality>(
             key: _qualityMenu,
             title: l.defaultQuality,
             values: selectableQualities,
@@ -63,9 +64,8 @@ class _PlaybackSectionState extends State<_PlaybackSection> {
             for (final s in _fades)
               _Segment(
                 selected: s == fade,
-                onTap: () => context.read<PlayerController>().setFade(
-                  Duration(seconds: s),
-                ),
+                onTap: () =>
+                    context.read<AudioSettings>().setFade(Duration(seconds: s)),
                 child: Text(_fadeText(l, s)),
               ),
           ],
@@ -76,23 +76,33 @@ class _PlaybackSectionState extends State<_PlaybackSection> {
           hint: l.smartShuffleHint,
           onTap: () =>
               context.read<PlayerController>().setSmartShuffle(!smartShuffle),
-          trailing: Switch(
+          trailing: KanadeSwitch(
             value: smartShuffle,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
             onChanged: context.read<PlayerController>().setSmartShuffle,
+          ),
+        ),
+        _Item(
+          icon: Icons.auto_awesome_outlined,
+          title: l.recommendInLiked,
+          hint: l.recommendInLikedHint,
+          onTap: () => context.read<PlayerController>().setRecommendInLiked(
+            !recommendInLiked,
+          ),
+          trailing: KanadeSwitch(
+            value: recommendInLiked,
+            onChanged: context.read<PlayerController>().setRecommendInLiked,
           ),
         ),
         _Item(
           icon: Icons.volume_up_outlined,
           title: l.normalizeVolume,
           hint: l.normalizeVolumeHint,
-          onTap: () => context.read<PlayerController>().setNormalizeVolume(
+          onTap: () => context.read<AudioSettings>().setNormalizeVolume(
             !normalizeVolume,
           ),
-          trailing: Switch(
+          trailing: KanadeSwitch(
             value: normalizeVolume,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            onChanged: context.read<PlayerController>().setNormalizeVolume,
+            onChanged: context.read<AudioSettings>().setNormalizeVolume,
           ),
         ),
         _Item(
@@ -108,11 +118,10 @@ class _PlaybackSectionState extends State<_PlaybackSection> {
             title: l.floatOutput,
             hint: l.floatOutputHint,
             onTap: () =>
-                context.read<PlayerController>().setFloatOutput(!floatOutput),
-            trailing: Switch(
+                context.read<AudioSettings>().setFloatOutput(!floatOutput),
+            trailing: KanadeSwitch(
               value: floatOutput,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              onChanged: context.read<PlayerController>().setFloatOutput,
+              onChanged: context.read<AudioSettings>().setFloatOutput,
             ),
           ),
       ],
