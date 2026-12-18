@@ -1,0 +1,124 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag to build"
+        required: false
+        default: "main"
+      version:
+        description: "Version name（留空则取 pubspec.yaml）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.50.2"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || 'main' }}
+          submodules: recursive
+
+      - name: Show Xcode
+        run: xcodebuild -version
+
+      # Flutter SDK 按版本号缓存
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          cache-key: flutter-ios-v2-${{ env.FLUTTER_VERSION }}-${{ runner.os }}
+
+      - name: Cache pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal || true
+          rustup default stable
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          rustc -V
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-reg-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-reg-${{ runner.os }}-
+
+      - name: Cache Rust target
+        uses: actions/cache@v4
+        with:
+          path: rust/target
+          key: cargo-target-ios-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-target-ios-${{ runner.os }}-
+
+      - name: Cargo fetch
+        run: cargo fetch --manifest-path rust/Cargo.toml
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      # CocoaPods：Pods 目录 + 本地缓存，Podfile.lock 不变就不用重新拉 pod
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/Pods
+            ~/Library/Caches/CocoaPods
+          key: pods-${{ runner.os }}-${{ hashFiles('ios/Podfile.lock', 'pubspec.lock') }}
+          restore-keys: |
+            pods-${{ runner.os }}-
+
+      - name: Build iOS (release, no codesign)
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          [ -z "$VER" ] && VER=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          echo "building version=$VER"
+          flutter build ios --release --no-codesign \
+            --build-name="$VER" \
+            --build-number=${{ github.run_number }}
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/ios/iphoneos/Runner.app dist/Payload/
+          cd dist
+          zip -qry "kanade-${GITHUB_SHA::7}-ios-unsigned.ipa" Payload
+          ls -lh *.ipa
+          shasum -a 256 *.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kanade-ios-ipa
+          path: dist/*.ipa
+          if-no-files-found: error
+          compression-level: 0
