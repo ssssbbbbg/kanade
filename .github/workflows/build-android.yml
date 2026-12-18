@@ -8,9 +8,9 @@ on:
         required: false
         default: "main"
       version:
-        description: "Version name"
+        description: "Version name（留空则取 pubspec.yaml）"
         required: false
-        default: "1.0.1"
+        default: ""
 
 permissions:
   contents: read
@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FLUTTER_VERSION: "3.47.9"
+  FLUTTER_VERSION: "3.50.2"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
@@ -52,7 +52,7 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-          cache-key: flutter-v2-${{ env.FLUTTER_VERSION }}-${{ runner.os }}
+          cache-key: flutter-v3-${{ env.FLUTTER_VERSION }}-${{ runner.os }}
 
       # 项目里阿里云镜像排在第一位，海外 runner 访问会拿到 502 → 直接构建失败。
       # 只在 runner 的工作副本里把镜像地址换成官方源，不动仓库文件。
@@ -126,12 +126,15 @@ jobs:
 
       - name: Build APK (release, arm64)
         run: |
+          VER="${{ github.event.inputs.version }}"
+          [ -z "$VER" ] && VER=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          echo "building version=$VER"
           # file_selector_android 的 lintVital 在 JDK17 下会崩（AGP lint 自身 bug），
           # release 包不需要它当门禁，直接关掉。
           flutter build apk --release \
             -P kotlin.incremental=false \
             --target-platform android-arm64 \
-            --build-name=${{ github.event.inputs.version || '1.0.1' }} \
+            --build-name="$VER" \
             --build-number=${{ github.run_number }}
 
       - name: Collect artifacts
